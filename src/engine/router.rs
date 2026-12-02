@@ -10,8 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 
 use super::types::{
-    Attempt, Failure, Headroom, Left, LimitSnapshot, Location, MeterState, ModelEntry, ModelState,
-    Need, Preference, Quality, QualityBook, RouteReport, Task, TokenUsage, UsageEvent, Window,
+    Allowance, Attempt, Failure, Headroom, Left, LimitSnapshot, Location, MeterState, ModelEntry,
+    ModelState, Need, Preference, Quality, QualityBook, RouteReport, Task, TokenUsage, UsageEvent,
+    Window,
 };
 
 /// Quality scores this close count as equal, so allowance and speed can decide.
@@ -24,6 +25,9 @@ const MAX_WAIT_MS: u64 = 8_000;
 /// minute-window. A model that must wait longer is passed over for this request, so one
 /// slow model cannot hold up everything else the app does.
 const MAX_SLEEP_MS: u64 = 60_000;
+/// The longest fixed gap a profile's minimum interval may ask for between two calls, in
+/// milliseconds. It only applies when the provider has said nothing about its allowance.
+pub const MAX_INTERVAL_MS: u64 = 3_000;
 /// The pause before the first and each later retry of a model that failed in passing.
 const RETRY_BACKOFF_MS: [u64; 3] = [1_000, 2_000, 4_000];
 /// Rest after consecutive limit-type failures when the provider states no reset, in seconds.
@@ -476,8 +480,7 @@ fn screen(input: &PlanInput, model: &ModelEntry) -> Result<Left, Skipped> {
             return Err(skip(
                 SkipKind::ContextTooSmall,
                 format!(
-                    "{name} cannot hold this request: it needs about {} tokens and the model holds {window}.",
-                    wanted.saturating_mul(11).div_ceil(10)
+                    "{name} cannot hold this much text at once. Choose fewer sources or shorter material."
                 ),
                 None,
             ));
@@ -613,12 +616,40 @@ fn reason_for(preference: Preference, position: usize, top_band: bool, row: &Poo
 // Pacing
 // ---------------------------------------------------------------------------------------
 
-/// Remembers when each model was last called and works out the earliest next call from
-/// its minimum interval and its per-minute allowance. Times are Unix milliseconds.
+/// What the provider's last reply said was left of a model's per-minute allowances: the
+/// amount still available and the moment, in Unix milliseconds, the allowance renews.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct MinuteLeft {
+    requests: Option<(u64, u64)>,
+    tokens: Option<(u64, u64)>,
+}
+
+/// Why a model has to wait before its next call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseKind {
+    /// The provider's own per-minute allowance is too low for the request.
+    Limit,
+    /// The profile's fixed gap between two calls.
+    Interval,
+}
+
+/// How long a model must wait, and what for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pause {
+    pub wait_ms: u64,
+    pub kind: PauseKind,
+}
+
+/// Remembers when each model was last called and works out the earliest next call. When
+/// the provider's last reply carried per-minute allowances, a call waits only if the
+/// request needs more than is left, and then only until the allowance renews. With no such
+/// data the profile's minimum interval applies, capped at `MAX_INTERVAL_MS`, together with
+/// any requests-per-minute limit. Times are Unix milliseconds.
 #[derive(Clone, Debug, Default)]
 pub struct Pacer {
     calls: HashMap<String, Vec<u64>>,
     per_minute: HashMap<String, u64>,
+    minute_left: HashMap<String, MinuteLeft>,
 }
 
 impl Pacer {
@@ -638,6 +669,33 @@ impl Pacer {
         }
     }
 
+    /// Remember what a reply said was left of the per-minute allowances. A reply that
+    /// carried none clears what was remembered, so old figures never outlive the reply
+    /// that replaced them.
+    pub fn observe(&mut self, model_id: &str, snapshot: &LimitSnapshot) {
+        let tightest = |allowances: &[Allowance]| {
+            allowances
+                .iter()
+                .filter(|allowance| allowance.window == Window::Minute)
+                .filter_map(|allowance| {
+                    Some((
+                        allowance.remaining?,
+                        allowance.resets_at?.saturating_mul(1000),
+                    ))
+                })
+                .min_by_key(|(remaining, _)| *remaining)
+        };
+        let left = MinuteLeft {
+            requests: tightest(&snapshot.requests),
+            tokens: tightest(&snapshot.tokens),
+        };
+        if left == MinuteLeft::default() {
+            self.minute_left.remove(model_id);
+        } else {
+            self.minute_left.insert(model_id.to_string(), left);
+        }
+    }
+
     /// Remember a call made at `at_ms`. Calls older than a minute are forgotten, and so are
     /// calls dated after `at_ms`, which a clock that was set back leaves behind.
     pub fn record_call(&mut self, model_id: &str, at_ms: u64) {
@@ -646,9 +704,57 @@ impl Pacer {
         calls.push(at_ms);
     }
 
-    /// The earliest moment, in Unix milliseconds, the model may be called again. Zero when
-    /// nothing holds it back.
-    pub fn earliest_ms(&self, model_id: &str, min_interval_ms: u64, now_ms: u64) -> u64 {
+    /// How long the model must wait from `now_ms` before a request that needs about
+    /// `need_tokens` tokens, and what the wait is for. A wait of zero means go ahead.
+    pub fn pause(
+        &self,
+        model_id: &str,
+        min_interval_ms: u64,
+        need_tokens: u64,
+        now_ms: u64,
+    ) -> Pause {
+        let live = |left: Option<(u64, u64)>| left.filter(|(_, reset)| *reset > now_ms);
+        if let Some(left) = self.minute_left.get(model_id) {
+            let (requests, tokens) = (live(left.requests), live(left.tokens));
+            if requests.is_some() || tokens.is_some() {
+                let renews = [
+                    requests.filter(|(remaining, _)| *remaining < 1),
+                    tokens.filter(|(remaining, _)| *remaining < need_tokens),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|(_, reset)| reset)
+                .max();
+                return Pause {
+                    wait_ms: renews.map_or(0, |reset| reset - now_ms),
+                    kind: PauseKind::Limit,
+                };
+            }
+        }
+        let wait_ms = self
+            .earliest_by_count(model_id, min_interval_ms.min(MAX_INTERVAL_MS), now_ms)
+            .saturating_sub(now_ms);
+        Pause {
+            wait_ms,
+            kind: PauseKind::Interval,
+        }
+    }
+
+    /// Milliseconds to wait from `now_ms` before the model may be called.
+    pub fn wait_ms(
+        &self,
+        model_id: &str,
+        min_interval_ms: u64,
+        need_tokens: u64,
+        now_ms: u64,
+    ) -> u64 {
+        self.pause(model_id, min_interval_ms, need_tokens, now_ms)
+            .wait_ms
+    }
+
+    /// The earliest moment, in Unix milliseconds, the interval and the counted
+    /// requests-per-minute limit allow another call. Zero when nothing holds it back.
+    fn earliest_by_count(&self, model_id: &str, min_interval_ms: u64, now_ms: u64) -> u64 {
         let Some(calls) = self.calls.get(model_id) else {
             return 0;
         };
@@ -669,12 +775,6 @@ impl Pacer {
             }
         }
         earliest
-    }
-
-    /// Milliseconds to wait from `now_ms` before the model may be called.
-    pub fn wait_ms(&self, model_id: &str, min_interval_ms: u64, now_ms: u64) -> u64 {
-        self.earliest_ms(model_id, min_interval_ms, now_ms)
-            .saturating_sub(now_ms)
     }
 }
 
@@ -721,6 +821,38 @@ pub struct RunInput<'a> {
     pub retries: u32,
 }
 
+/// Why a request found no model to answer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnavailableReason {
+    /// No model has a key or a running local runtime.
+    NeedsSetup,
+    /// Every usable model is cooling down or out of allowance.
+    AllResting,
+    /// Every model that could be asked was asked, and each failed.
+    AllFailed,
+    /// Every model that could be used is switched off.
+    NoModels,
+}
+
+impl UnavailableReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnavailableReason::NeedsSetup => "needs-setup",
+            UnavailableReason::AllResting => "all-resting",
+            UnavailableReason::AllFailed => "all-failed",
+            UnavailableReason::NoModels => "no-models",
+        }
+    }
+}
+
+/// The reason behind the sentence of a run that ended without an answer, and when the
+/// first model that is resting comes back (Unix seconds), when that is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unavailable {
+    pub reason: UnavailableReason,
+    pub next_ready_at: Option<u64>,
+}
+
 /// What a run produced. On success `value` holds the model's value and `report` the route
 /// report; otherwise `value` holds the sentence for the learner and `report` is `None`.
 /// The caller records `events`, applies `cooldown_changes` with `Cooldowns::apply` and
@@ -733,12 +865,16 @@ pub struct RunResult<T> {
     pub events: Vec<UsageEvent>,
     pub cooldown_changes: Vec<CooldownChange>,
     pub learning: Vec<LearningUpdate>,
+    /// Set exactly when `value` is an error.
+    pub unavailable: Option<Unavailable>,
 }
 
 struct Ledger {
     /// Models passed over because their pacing wait was longer than a call may sit through,
     /// with the wait in seconds.
     paced_out: Vec<(String, u64)>,
+    /// One sentence for each pause taken before a call, in order.
+    waited: Vec<String>,
     attempts: Vec<Attempt>,
     events: Vec<UsageEvent>,
     changes: Vec<CooldownChange>,
@@ -759,8 +895,10 @@ pub fn run<T>(
 ) -> RunResult<T> {
     let clock = input.clock;
     let need = input.need;
+    let need_tokens = need.input_tokens.saturating_add(need.output_tokens);
     let mut ledger = Ledger {
         paced_out: Vec::new(),
+        waited: Vec::new(),
         attempts: Vec::new(),
         events: Vec::new(),
         changes: Vec::new(),
@@ -771,7 +909,7 @@ pub fn run<T>(
     let mut last_other_failure: Option<String> = None;
 
     while !pending.is_empty() {
-        let (position, deferral) = pick(input.plan, &pending, pacer, clock.now_ms());
+        let (position, deferral) = pick(input.plan, &pending, pacer, need_tokens, clock.now_ms());
         let index = pending.remove(position);
         let candidate = &input.plan.candidates[index];
         let model = &candidate.model;
@@ -779,7 +917,13 @@ pub fn run<T>(
         let mut transient_retries = 0;
 
         loop {
-            let wait = pacer.wait_ms(&model.id, model.min_interval_ms, clock.now_ms());
+            let pause = pacer.pause(
+                &model.id,
+                model.min_interval_ms,
+                need_tokens,
+                clock.now_ms(),
+            );
+            let wait = pause.wait_ms;
             if wait > MAX_SLEEP_MS {
                 ledger
                     .paced_out
@@ -795,6 +939,7 @@ pub fn run<T>(
             }
             if wait > 0 {
                 clock.sleep_ms(wait);
+                ledger.waited.push(waited_sentence(model, pause));
             }
             let started = clock.now_ms();
             pacer.record_call(&model.id, started);
@@ -821,6 +966,10 @@ pub fn run<T>(
                             " {name} had to wait {} first, so this model went ahead.",
                             duration_phrase(*wait)
                         ));
+                    }
+                    for sentence in &ledger.waited {
+                        why.push(' ');
+                        why.push_str(sentence);
                     }
                     ledger.succeeded(
                         input,
@@ -849,6 +998,7 @@ pub fn run<T>(
                         events: ledger.events,
                         cooldown_changes: ledger.changes,
                         learning: ledger.learning,
+                        unavailable: None,
                     };
                 }
                 Err(failure) => {
@@ -871,6 +1021,7 @@ pub fn run<T>(
     }
 
     let message = give_up_sentence(input, &ledger);
+    let unavailable = Some(unavailable_for(input, &ledger));
     RunResult {
         value: Err(message),
         report: None,
@@ -878,6 +1029,7 @@ pub fn run<T>(
         events: ledger.events,
         cooldown_changes: ledger.changes,
         learning: ledger.learning,
+        unavailable,
     }
 }
 
@@ -888,6 +1040,21 @@ fn passing_failure(failure: &Failure) -> bool {
         failure,
         Failure::Timeout | Failure::ProviderError(500 | 502 | 503 | 504)
     )
+}
+
+/// The words for a pause that was taken: what it was for and how long it lasted.
+fn waited_sentence(model: &ModelEntry, pause: Pause) -> String {
+    let time = duration_phrase(pause.wait_ms.div_ceil(1000));
+    match pause.kind {
+        PauseKind::Limit => format!(
+            "It waited {time} for {}'s per-minute limit.",
+            model.provider_label
+        ),
+        PauseKind::Interval => format!(
+            "It waited {time} to keep a steady pace with {}.",
+            model.provider_label
+        ),
+    }
 }
 
 impl Ledger {
@@ -983,11 +1150,12 @@ fn pick<'a>(
     plan: &'a Plan,
     pending: &[usize],
     pacer: &Pacer,
+    need_tokens: u64,
     now_ms: u64,
 ) -> (usize, Option<(&'a str, u64)>) {
     let wait_of = |index: usize| {
         let model = &plan.candidates[index].model;
-        pacer.wait_ms(&model.id, model.min_interval_ms, now_ms)
+        pacer.wait_ms(&model.id, model.min_interval_ms, need_tokens, now_ms)
     };
     let first = pending[0];
     let first_wait = wait_of(first);
@@ -1032,7 +1200,7 @@ pub fn duration_phrase(seconds: u64) -> String {
 
 /// The one sentence for a request that has nothing to run on: built from why each model
 /// was left out, with waits as durations.
-pub fn empty_pool_sentence(skipped: &[Skipped], need: &Need) -> String {
+pub fn empty_pool_sentence(skipped: &[Skipped]) -> String {
     if skipped.is_empty() {
         return "No models are connected yet. Open Models, add a free connection or start a model on this PC, then try again.".to_string();
     }
@@ -1047,10 +1215,7 @@ pub fn empty_pool_sentence(skipped: &[Skipped], need: &Need) -> String {
         return "Every model is offline right now. Check your internet connection or start a model on this PC, then try again.".to_string();
     }
     if all(&[SkipKind::ContextTooSmall]) {
-        return format!(
-            "This request is too large for any connected model: it needs about {} tokens. Choose fewer sources or shorter material and try again.",
-            need.input_tokens.saturating_add(need.output_tokens)
-        );
+        return "This request is too large for any connected model. Choose fewer sources or shorter material and try again.".to_string();
     }
     if all(&[SkipKind::Cooling, SkipKind::AllowanceEmpty]) {
         let lead = if all(&[SkipKind::AllowanceEmpty]) {
@@ -1104,7 +1269,7 @@ fn give_up_sentence(input: &RunInput, ledger: &Ledger) -> String {
                 &format!("Try again then, or {}", lower_first(ADVICE_MORE)),
             );
         }
-        return empty_pool_sentence(&input.plan.skipped, input.need);
+        return empty_pool_sentence(&input.plan.skipped);
     }
     let now = input.clock.now_ms() / 1000;
     let mut latest: Vec<(&str, &str)> = Vec::new();
@@ -1174,6 +1339,57 @@ fn give_up_sentence(input: &RunInput, ledger: &Ledger) -> String {
     sentence
 }
 
+/// Why a run ended without an answer, from what was skipped, what was tried and what had
+/// to pause. A request too large for every model counts as failed, since waiting will not
+/// help it.
+fn unavailable_for(input: &RunInput, ledger: &Ledger) -> Unavailable {
+    let now = input.clock.now_ms() / 1000;
+    let skipped = &input.plan.skipped;
+    let reason = if !ledger.attempts.is_empty() {
+        UnavailableReason::AllFailed
+    } else if !ledger.paced_out.is_empty() {
+        UnavailableReason::AllResting
+    } else {
+        let usable: Vec<&Skipped> = skipped
+            .iter()
+            .filter(|skip| !matches!(skip.kind, SkipKind::Offline | SkipKind::NeedsKey))
+            .collect();
+        if usable.is_empty() {
+            UnavailableReason::NeedsSetup
+        } else if usable.iter().all(|skip| skip.kind == SkipKind::Disabled) {
+            UnavailableReason::NoModels
+        } else if usable
+            .iter()
+            .any(|skip| matches!(skip.kind, SkipKind::Cooling | SkipKind::AllowanceEmpty))
+        {
+            UnavailableReason::AllResting
+        } else {
+            UnavailableReason::AllFailed
+        }
+    };
+    let next_ready_at = match reason {
+        UnavailableReason::NeedsSetup | UnavailableReason::NoModels => None,
+        UnavailableReason::AllResting | UnavailableReason::AllFailed => skipped
+            .iter()
+            .filter_map(|skip| skip.wait_seconds.map(|wait| now.saturating_add(wait)))
+            .chain(
+                ledger
+                    .paced_out
+                    .iter()
+                    .map(|(_, wait)| now.saturating_add(*wait)),
+            )
+            .chain(ledger.changes.iter().filter_map(|change| match change {
+                CooldownChange::Set { until, .. } => Some(*until),
+                CooldownChange::Clear { .. } => None,
+            }))
+            .min(),
+    };
+    Unavailable {
+        reason,
+        next_ready_at,
+    }
+}
+
 fn lower_first(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
@@ -1186,7 +1402,7 @@ fn lower_first(text: &str) -> String {
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use super::super::types::{Origin, ProviderKind};
+    use super::super::types::{Basis, Origin, ProviderKind};
     use super::*;
 
     const NOW: u64 = 1_000_000;
@@ -1273,6 +1489,23 @@ mod tests {
             has_key: true,
             context_window: Some(100_000),
             min_interval_ms: 0,
+        }
+    }
+
+    /// What a reply said was left of the per-minute allowances, renewing `resets_in` seconds
+    /// after the fake clock starts.
+    fn minute_left(requests: Option<u64>, tokens: Option<u64>, resets_in: u64) -> LimitSnapshot {
+        let allowance = |remaining: u64| Allowance {
+            window: Window::Minute,
+            limit: Some(6000),
+            remaining: Some(remaining),
+            resets_at: Some(NOW + resets_in),
+            basis: Basis::Provider,
+        };
+        LimitSnapshot {
+            requests: requests.map(allowance).into_iter().collect(),
+            tokens: tokens.map(allowance).into_iter().collect(),
+            observed_at: NOW,
         }
     }
 
@@ -1587,7 +1820,7 @@ mod tests {
         assert_eq!(by_id("small").kind, SkipKind::ContextTooSmall);
         assert!(by_id("small")
             .reason
-            .starts_with("SMALL cannot hold this request"));
+            .starts_with("SMALL cannot hold this much text"));
     }
 
     #[test]
@@ -1836,29 +2069,102 @@ mod tests {
     // ---- pacing --------------------------------------------------------------------
 
     #[test]
-    fn pacer_uses_the_tighter_of_interval_and_per_minute() {
+    fn pacer_uses_the_capped_interval_and_the_counted_per_minute_limit() {
         let mut pacer = Pacer::new();
-        assert_eq!(pacer.wait_ms("a", 1000, 5000), 0);
+        assert_eq!(pacer.wait_ms("a", 1000, 0, 5000), 0);
         pacer.record_call("a", 10_000);
-        assert_eq!(pacer.wait_ms("a", 2000, 10_500), 1500);
-        assert_eq!(pacer.wait_ms("a", 2000, 12_000), 0);
+        assert_eq!(pacer.wait_ms("a", 2000, 0, 10_500), 1500);
+        assert_eq!(pacer.wait_ms("a", 2000, 0, 12_000), 0);
+        // a profile's long interval is cut to the cap
+        assert_eq!(pacer.wait_ms("a", 25_000, 0, 10_500), MAX_INTERVAL_MS - 500);
+        assert_eq!(pacer.wait_ms("a", 25_000, 0, 13_000), 0);
 
         pacer.set_per_minute("a", Some(2));
         pacer.record_call("a", 20_000);
         // two calls inside the minute: the third waits until the first falls out
-        assert_eq!(pacer.earliest_ms("a", 0, 30_000), 70_000);
-        assert_eq!(pacer.wait_ms("a", 0, 30_000), 40_000);
-        // the interval can be the tighter one
-        assert_eq!(pacer.earliest_ms("a", 60_000, 30_000), 80_000);
+        assert_eq!(pacer.wait_ms("a", 0, 0, 30_000), 40_000);
+        // the capped interval is the looser one here
+        assert_eq!(pacer.wait_ms("a", 60_000, 0, 30_000), 40_000);
         // after the minute passes nothing holds the model back
-        assert_eq!(pacer.wait_ms("a", 0, 80_000), 0);
+        assert_eq!(pacer.wait_ms("a", 0, 0, 80_000), 0);
         pacer.set_per_minute("a", None);
-        assert_eq!(pacer.wait_ms("a", 0, 30_000), 0);
+        assert_eq!(pacer.wait_ms("a", 0, 0, 30_000), 0);
+    }
+
+    #[test]
+    fn what_the_provider_said_is_left_replaces_the_fixed_interval() {
+        let mut pacer = Pacer::new();
+        let now = NOW * 1000;
+        pacer.record_call("a", now - 100);
+        // plenty left: the call just made does not hold the next one back
+        pacer.observe("a", &minute_left(Some(10), Some(5000), 30));
+        assert_eq!(pacer.pause("a", 25_000, 1500, now).wait_ms, 0);
+        // too little left for the request: wait until the allowance renews
+        pacer.observe("a", &minute_left(Some(10), Some(900), 12));
+        let pause = pacer.pause("a", 25_000, 1500, now);
+        assert_eq!(
+            pause,
+            Pause {
+                wait_ms: 12_000,
+                kind: PauseKind::Limit
+            }
+        );
+        // a smaller request fits in what is left
+        assert_eq!(pacer.pause("a", 25_000, 800, now).wait_ms, 0);
+        // no requests left: wait for the later of the two renewals
+        pacer.observe("a", &minute_left(Some(0), Some(900), 20));
+        assert_eq!(pacer.pause("a", 0, 1500, now).wait_ms, 20_000);
+        // once the renewal has passed the figures say nothing and the interval applies
+        let later = now + 21_000;
+        pacer.record_call("a", later - 500);
+        let pause = pacer.pause("a", 25_000, 1500, later);
+        assert_eq!(
+            pause,
+            Pause {
+                wait_ms: MAX_INTERVAL_MS - 500,
+                kind: PauseKind::Interval
+            }
+        );
+        // a reply with no per-minute figures clears what was known
+        pacer.observe("a", &minute_left(None, Some(0), 20));
+        pacer.observe(
+            "a",
+            &LimitSnapshot {
+                requests: vec![],
+                tokens: vec![],
+                observed_at: NOW,
+            },
+        );
+        assert_eq!(pacer.pause("a", 0, 1500, now).kind, PauseKind::Interval);
+    }
+
+    #[test]
+    fn only_per_minute_figures_with_a_renewal_time_count() {
+        let mut pacer = Pacer::new();
+        let now = NOW * 1000;
+        let day = LimitSnapshot {
+            requests: vec![Allowance {
+                window: Window::Day,
+                limit: Some(1000),
+                remaining: Some(0),
+                resets_at: Some(NOW + 3600),
+                basis: Basis::Provider,
+            }],
+            tokens: vec![Allowance {
+                window: Window::Minute,
+                limit: Some(6000),
+                remaining: Some(0),
+                resets_at: None,
+                basis: Basis::Provider,
+            }],
+            observed_at: NOW,
+        };
+        pacer.observe("a", &day);
+        assert_eq!(pacer.pause("a", 0, 1500, now).wait_ms, 0);
     }
 
     #[test]
     fn per_minute_comes_from_the_request_allowance() {
-        use super::super::types::{Allowance, Basis};
         let snapshot = LimitSnapshot {
             requests: vec![
                 Allowance {
@@ -2139,21 +2445,19 @@ mod tests {
         let mut pacer = Pacer::new();
         // A call stamped an hour ahead of the clock now in force.
         pacer.record_call("a", 3_610_000);
-        assert_eq!(pacer.earliest_ms("a", 2000, 10_000), 0);
-        assert_eq!(pacer.wait_ms("a", 2000, 10_000), 0);
+        assert_eq!(pacer.wait_ms("a", 2000, 0, 10_000), 0);
         // The next call forgets what lies ahead of it.
         pacer.record_call("a", 10_000);
-        assert_eq!(pacer.wait_ms("a", 2000, 10_500), 1500);
+        assert_eq!(pacer.wait_ms("a", 2000, 0, 10_500), 1500);
     }
 
     #[test]
     fn a_wait_longer_than_a_minute_is_never_slept_through() {
-        let mut slow = vec![model("a", false)];
-        slow[0].min_interval_ms = 90_000;
+        let slow = vec![model("a", false)];
         let plan = simple(&slow, &book_none(), Preference::Quality);
         let clock = FakeClock::new();
         let mut pacer = Pacer::new();
-        pacer.record_call("a", clock.now_ms());
+        pacer.observe("a", &minute_left(None, Some(0), 90));
         let mut asked = 0;
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
             asked += 1;
@@ -2173,15 +2477,14 @@ mod tests {
         assert!(sentence.contains("Try again then"), "{sentence}");
 
         // With another model to ask, the request goes there instead of waiting.
-        let mut models = vec![model("a", false), model("b", false)];
-        models[0].min_interval_ms = 90_000;
+        let models = vec![model("a", false), model("b", false)];
         let plan = simple(
             &models,
             &book(&[("a", 0.9), ("b", 0.4)]),
             Preference::Quality,
         );
         let mut pacer = Pacer::new();
-        pacer.record_call("a", clock.now_ms());
+        pacer.observe("a", &minute_left(None, Some(0), 90));
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
             ok("x")
         });
@@ -2279,7 +2582,7 @@ mod tests {
     fn a_short_pacing_wait_is_slept_through_the_clock() {
         let models = [model("a", false)];
         let mut slow = models.to_vec();
-        slow[0].min_interval_ms = 5000;
+        slow[0].min_interval_ms = 25_000;
         let plan = simple(&slow, &book_none(), Preference::Quality);
         let clock = FakeClock::new();
         let mut pacer = Pacer::new();
@@ -2287,14 +2590,57 @@ mod tests {
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
             ok("x")
         });
-        assert_eq!(*clock.sleeps.borrow(), [3000]);
-        assert_eq!(result.report.unwrap().model_id, "a");
+        // the long interval is cut to the cap, and the route says what the wait was for
+        assert_eq!(*clock.sleeps.borrow(), [1000]);
+        let report = result.report.unwrap();
+        assert_eq!(report.model_id, "a");
+        assert!(
+            report
+                .why
+                .contains("It waited 1 s to keep a steady pace with Groq."),
+            "{}",
+            report.why
+        );
+    }
+
+    #[test]
+    fn a_wait_for_the_providers_limit_is_slept_and_named_in_the_reason() {
+        let mut models = vec![model("a", false)];
+        models[0].min_interval_ms = 25_000;
+        let plan = simple(&models, &book_none(), Preference::Quality);
+        let clock = FakeClock::new();
+        let mut pacer = Pacer::new();
+        pacer.record_call("a", clock.now_ms() - 100);
+        // too little left for this request, renewing in 6 seconds
+        pacer.observe("a", &minute_left(Some(5), Some(100), 6));
+        let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
+            ok("x")
+        });
+        assert_eq!(*clock.sleeps.borrow(), [6000]);
+        let report = result.report.unwrap();
+        assert!(
+            report
+                .why
+                .contains("It waited 6 s for Groq's per-minute limit."),
+            "{}",
+            report.why
+        );
+
+        // enough left: no wait at all, whatever the profile's interval says
+        let clock = FakeClock::new();
+        let mut pacer = Pacer::new();
+        pacer.record_call("a", clock.now_ms() - 100);
+        pacer.observe("a", &minute_left(Some(5), Some(5000), 6));
+        let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
+            ok("x")
+        });
+        assert!(clock.sleeps.borrow().is_empty());
+        assert!(!result.report.unwrap().why.contains("waited"));
     }
 
     #[test]
     fn a_long_wait_moves_to_the_next_model_in_the_same_band() {
-        let mut models = vec![model("a", false), model("b", false), model("c", false)];
-        models[0].min_interval_ms = 30_000;
+        let models = vec![model("a", false), model("b", false), model("c", false)];
         let plan = simple(
             &models,
             &book(&[("a", 0.90), ("b", 0.88), ("c", 0.40)]),
@@ -2304,7 +2650,7 @@ mod tests {
         assert_eq!(plan.candidates[0].band, plan.candidates[1].band);
         let clock = FakeClock::new();
         let mut pacer = Pacer::new();
-        pacer.record_call("a", clock.now_ms() - 1000);
+        pacer.observe("a", &minute_left(None, Some(0), 29));
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
             ok("x")
         });
@@ -2319,8 +2665,7 @@ mod tests {
 
     #[test]
     fn a_long_wait_with_no_band_mate_is_taken_because_quality_comes_first() {
-        let mut models = vec![model("a", false), model("b", false)];
-        models[0].min_interval_ms = 20_000;
+        let models = vec![model("a", false), model("b", false)];
         let plan = simple(
             &models,
             &book(&[("a", 0.9), ("b", 0.4)]),
@@ -2328,7 +2673,7 @@ mod tests {
         );
         let clock = FakeClock::new();
         let mut pacer = Pacer::new();
-        pacer.record_call("a", clock.now_ms());
+        pacer.observe("a", &minute_left(None, Some(0), 20));
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
             ok("x")
         });
@@ -2338,8 +2683,7 @@ mod tests {
 
     #[test]
     fn a_deferred_model_is_still_tried_after_its_band_mate_fails() {
-        let mut models = vec![model("a", false), model("b", false)];
-        models[0].min_interval_ms = 30_000;
+        let models = vec![model("a", false), model("b", false)];
         let plan = simple(
             &models,
             &book(&[("a", 0.9), ("b", 0.9)]),
@@ -2347,7 +2691,7 @@ mod tests {
         );
         let clock = FakeClock::new();
         let mut pacer = Pacer::new();
-        pacer.record_call("a", clock.now_ms());
+        pacer.observe("a", &minute_left(None, Some(0), 30));
         let mut calls = Vec::new();
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |model| {
             calls.push(model.id.clone());
@@ -2364,8 +2708,7 @@ mod tests {
 
     #[test]
     fn the_retry_is_skipped_when_pacing_would_make_it_wait_too_long() {
-        let mut models = vec![model("a", false), model("b", false)];
-        models[0].min_interval_ms = 20_000;
+        let models = vec![model("a", false), model("b", false)];
         let plan = simple(
             &models,
             &book(&[("a", 0.9), ("b", 0.4)]),
@@ -2373,6 +2716,8 @@ mod tests {
         );
         let clock = FakeClock::new();
         let mut pacer = Pacer::new();
+        // one request a minute: a second call to the same model would wait a whole minute
+        pacer.set_per_minute("a", Some(1));
         let mut calls = Vec::new();
         let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |model| {
             calls.push(model.id.clone());
@@ -2400,60 +2745,51 @@ mod tests {
 
     #[test]
     fn empty_pool_sentences() {
-        let need = need();
         assert_eq!(
-            empty_pool_sentence(&[], &need),
+            empty_pool_sentence(&[]),
             "No models are connected yet. Open Models, add a free connection or start a model on this PC, then try again."
         );
         assert_eq!(
-            empty_pool_sentence(
-                &[skip(SkipKind::Disabled, "A", "A is switched off.", None)],
-                &need
-            ),
+            empty_pool_sentence(&[skip(SkipKind::Disabled, "A", "A is switched off.", None)]),
             "Every model is switched off. Turn one on in Models and try again."
         );
         assert_eq!(
-            empty_pool_sentence(&[skip(SkipKind::NeedsKey, "A", "x", None)], &need),
+            empty_pool_sentence(&[skip(SkipKind::NeedsKey, "A", "x", None)]),
             "Every connected model still needs a key. Add a key in Models, or start a model on this PC, then try again."
         );
         assert_eq!(
-            empty_pool_sentence(&[skip(SkipKind::Offline, "A", "x", None)], &need),
+            empty_pool_sentence(&[skip(SkipKind::Offline, "A", "x", None)]),
             "Every model is offline right now. Check your internet connection or start a model on this PC, then try again."
         );
         assert_eq!(
-            empty_pool_sentence(&[skip(SkipKind::ContextTooSmall, "A", "x", None)], &need),
-            "This request is too large for any connected model: it needs about 1500 tokens. Choose fewer sources or shorter material and try again."
+            empty_pool_sentence(&[skip(SkipKind::ContextTooSmall, "A", "x", None)]),
+            "This request is too large for any connected model. Choose fewer sources or shorter material and try again."
         );
     }
 
     #[test]
     fn the_allowance_sentence_matches_the_spec_example() {
-        let need = need();
         assert_eq!(
-            empty_pool_sentence(
-                &[skip(SkipKind::AllowanceEmpty, "Groq", "x", Some(7800))],
-                &need
-            ),
+            empty_pool_sentence(&[skip(SkipKind::AllowanceEmpty, "Groq", "x", Some(7800))]),
             "Every connected model has used today's free allowance. Groq resets in 2 h 10 min. Add another free connection in Models, or start a model on this PC."
         );
     }
 
     #[test]
     fn cooling_and_mixed_sentences_list_the_soonest_waits_first() {
-        let need = need();
         let cooling = [
             skip(SkipKind::Cooling, "Slow", "x", Some(1800)),
             skip(SkipKind::Cooling, "Quick", "x", Some(45)),
         ];
         assert_eq!(
-            empty_pool_sentence(&cooling, &need),
+            empty_pool_sentence(&cooling),
             "Every connected model is taking a break. Quick resets in 45 s. Slow resets in 30 min. Add another free connection in Models, or start a model on this PC."
         );
         let both = [
             skip(SkipKind::Cooling, "A", "x", Some(60)),
             skip(SkipKind::AllowanceEmpty, "B", "x", None),
         ];
-        assert!(empty_pool_sentence(&both, &need)
+        assert!(empty_pool_sentence(&both)
             .starts_with("Every connected model is taking a break or has used its free allowance. A resets in 1 min."));
         let mixed = [
             skip(SkipKind::Disabled, "A", "A is switched off.", None),
@@ -2465,7 +2801,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            empty_pool_sentence(&mixed, &need),
+            empty_pool_sentence(&mixed),
             "No connected model can take this request right now. A is switched off. B needs a key. Add one in Models. Open Models to switch one on or add a key, add a free connection, or start a model on this PC."
         );
     }
@@ -2567,5 +2903,272 @@ mod tests {
         let before = clock.now_ms();
         clock.sleep_ms(2);
         assert!(clock.now_ms() >= before + 2);
+    }
+
+    // ---- why no model answered -----------------------------------------------------
+
+    fn unavailable_of(
+        models: &[ModelEntry],
+        states: &HashMap<String, ModelState>,
+        cooldowns: &Cooldowns,
+        pacer: &mut Pacer,
+        failure: Option<Failure>,
+    ) -> Unavailable {
+        let plan = make_plan(
+            models,
+            &book_none(),
+            Preference::Quality,
+            &need(),
+            cooldowns,
+            states,
+        );
+        let clock = FakeClock::new();
+        let result = run_with(&plan, &clock, pacer, cooldowns, &mut |_| match &failure {
+            Some(failure) => Err(failure.clone()),
+            None => ok("x"),
+        });
+        assert_eq!(result.value.is_err(), result.unavailable.is_some());
+        result.unavailable.unwrap_or(Unavailable {
+            reason: UnavailableReason::AllFailed,
+            next_ready_at: Some(0),
+        })
+    }
+
+    #[test]
+    fn a_run_without_an_answer_says_which_of_four_reasons_applies() {
+        let one = [model("a", false)];
+        let two = [model("a", false), model("b", false)];
+        let none = HashMap::new();
+        let free = Cooldowns::new();
+
+        // no model has a key, or its runtime is not running
+        let keyless = HashMap::from([("a".to_string(), ModelState::NeedsKey)]);
+        let found = unavailable_of(&one, &keyless, &free, &mut Pacer::new(), None);
+        assert_eq!(found.reason, UnavailableReason::NeedsSetup);
+        assert_eq!(found.reason.as_str(), "needs-setup");
+        assert_eq!(found.next_ready_at, None);
+        let offline = HashMap::from([("a".to_string(), ModelState::Offline)]);
+        let found = unavailable_of(&one, &offline, &free, &mut Pacer::new(), None);
+        assert_eq!(found.reason, UnavailableReason::NeedsSetup);
+        let nothing = unavailable_of(&[], &none, &free, &mut Pacer::new(), None);
+        assert_eq!(nothing.reason, UnavailableReason::NeedsSetup);
+
+        // every usable model is switched off
+        let mut off = two.to_vec();
+        off.iter_mut().for_each(|entry| entry.enabled = false);
+        let found = unavailable_of(&off, &none, &free, &mut Pacer::new(), None);
+        assert_eq!(found.reason.as_str(), "no-models");
+        assert_eq!(found.next_ready_at, None);
+        // a switched-off model beside one that has no key still leaves nothing to use
+        let mixed = HashMap::from([("b".to_string(), ModelState::NeedsKey)]);
+        let pair = [off[0].clone(), model("b", false)];
+        let found = unavailable_of(&pair, &mixed, &free, &mut Pacer::new(), None);
+        assert_eq!(found.reason, UnavailableReason::NoModels);
+
+        // every usable model is resting: the earliest return is named
+        let mut resting = Cooldowns::new();
+        for (id, until) in [("a", NOW + 90), ("b", NOW + 40)] {
+            resting.apply(&CooldownChange::Set {
+                model_id: id.to_string(),
+                until,
+                reason: "x".to_string(),
+                failures: 1,
+            });
+        }
+        let found = unavailable_of(&two, &none, &resting, &mut Pacer::new(), None);
+        assert_eq!(found.reason.as_str(), "all-resting");
+        assert_eq!(found.next_ready_at, Some(NOW + 40));
+        // a pause longer than a call may sit through counts as resting too
+        let mut pacer = Pacer::new();
+        pacer.observe("a", &minute_left(None, Some(0), 90));
+        let found = unavailable_of(&one, &none, &free, &mut pacer, None);
+        assert_eq!(found.reason, UnavailableReason::AllResting);
+        assert_eq!(found.next_ready_at, Some(NOW + 90));
+
+        // every model was asked and each failed
+        let found = unavailable_of(
+            &two,
+            &none,
+            &free,
+            &mut Pacer::new(),
+            Some(Failure::Timeout),
+        );
+        assert_eq!(found.reason.as_str(), "all-failed");
+        assert_eq!(found.next_ready_at, None);
+        let limited = Failure::RateLimited {
+            retry_after_seconds: Some(130),
+        };
+        let found = unavailable_of(&two, &none, &free, &mut Pacer::new(), Some(limited));
+        assert_eq!(found.reason, UnavailableReason::AllFailed);
+        assert_eq!(found.next_ready_at, Some(NOW + 130));
+
+        // an answer leaves nothing to explain
+        let plan = simple(&one, &book_none(), Preference::Quality);
+        let result = run_with(
+            &plan,
+            &FakeClock::new(),
+            &mut Pacer::new(),
+            &free,
+            &mut |_| ok("x"),
+        );
+        assert!(result.unavailable.is_none());
+    }
+
+    // ---- plain words ---------------------------------------------------------------
+
+    /// What a learner must never meet in a sentence: a status code, or the words of a
+    /// developer. The word "key" is allowed.
+    fn jargon_in(sentence: &str) -> Option<String> {
+        let lower = sentence.to_lowercase();
+        let words: Vec<&str> = lower
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        if let Some(code) = words
+            .iter()
+            .find(|word| word.len() >= 3 && word.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            return Some(format!("the code {code}"));
+        }
+        for banned in ["http", "endpoint", "token"] {
+            if lower.contains(banned) {
+                return Some(format!("the word {banned}"));
+            }
+        }
+        words.contains(&"api").then(|| "the word API".to_string())
+    }
+
+    #[test]
+    fn the_scan_for_jargon_catches_codes_and_developer_words() {
+        for bad in [
+            "The provider answered 429.",
+            "HTTP trouble.",
+            "Check the endpoint.",
+            "Too many tokens.",
+            "The API said no.",
+        ] {
+            assert!(jargon_in(bad).is_some(), "{bad}");
+        }
+        for good in [
+            "Groq did not accept the saved key.",
+            "It can be used again in about 30 seconds.",
+            "It resets in 2 h 10 min.",
+        ] {
+            assert_eq!(jargon_in(good), None, "{good}");
+        }
+    }
+
+    #[test]
+    fn every_failure_and_every_skip_reason_is_plain_language() {
+        let details = "HTTP 429 token API endpoint 503 curl: (7)".to_string();
+        let failures = vec![
+            Failure::RateLimited {
+                retry_after_seconds: Some(1),
+            },
+            Failure::RateLimited {
+                retry_after_seconds: Some(45),
+            },
+            Failure::RateLimited {
+                retry_after_seconds: Some(130),
+            },
+            Failure::RateLimited {
+                retry_after_seconds: Some(7200),
+            },
+            Failure::RateLimited {
+                retry_after_seconds: None,
+            },
+            Failure::QuotaExhausted {
+                resets_at: Some(NOW + 600),
+            },
+            Failure::QuotaExhausted { resets_at: None },
+            Failure::CreditsExhausted,
+            Failure::Unauthorized,
+            Failure::ModelUnavailable,
+            Failure::RequestRejected(details.clone()),
+            Failure::ProviderError(500),
+            Failure::ProviderError(503),
+            Failure::Timeout,
+            Failure::Transport(details.clone()),
+            Failure::FailedCheck(details),
+        ];
+        for failure in &failures {
+            for name in ["Groq 120B", "Llama on this PC"] {
+                let sentence = failure.sentence(name);
+                assert_eq!(jargon_in(&sentence), None, "{failure:?}: {sentence}");
+            }
+        }
+
+        // Every way the plan can leave a model out, with and without a known wait.
+        let mut models: Vec<ModelEntry> = [
+            "off", "keyless", "away", "resting", "waiting", "drained", "spent", "small",
+        ]
+        .iter()
+        .map(|id| model(id, false))
+        .collect();
+        models[0].enabled = false;
+        models[7].context_window = Some(1000);
+        let states = HashMap::from([
+            ("keyless".to_string(), ModelState::NeedsKey),
+            ("away".to_string(), ModelState::Offline),
+            ("waiting".to_string(), ModelState::Cooling),
+        ]);
+        let mut cooldowns = Cooldowns::new();
+        cooldowns.apply(&CooldownChange::Set {
+            model_id: "resting".to_string(),
+            until: NOW + 90,
+            reason: "x".to_string(),
+            failures: 1,
+        });
+        let shelf = Book {
+            empty: vec!["drained".to_string(), "spent".to_string()],
+            blocked: HashMap::from([("drained".to_string(), NOW + 7800)]),
+            ..Book::default()
+        };
+        let plan = make_plan(
+            &models,
+            &shelf,
+            Preference::Quality,
+            &need(),
+            &cooldowns,
+            &states,
+        );
+        let kinds: Vec<SkipKind> = plan.skipped.iter().map(|skip| skip.kind).collect();
+        for kind in [
+            SkipKind::Disabled,
+            SkipKind::NeedsKey,
+            SkipKind::Offline,
+            SkipKind::Cooling,
+            SkipKind::AllowanceEmpty,
+            SkipKind::ContextTooSmall,
+        ] {
+            assert!(kinds.contains(&kind), "{kind:?} was not produced");
+        }
+        for skip in &plan.skipped {
+            assert_eq!(jargon_in(&skip.reason), None, "{}", skip.reason);
+            assert_eq!(
+                jargon_in(&empty_pool_sentence(std::slice::from_ref(skip))),
+                None,
+                "{}",
+                skip.reason
+            );
+        }
+        let together = empty_pool_sentence(&plan.skipped);
+        assert_eq!(jargon_in(&together), None, "{together}");
+
+        // The sentence for a run in which every model failed.
+        let clock = FakeClock::new();
+        let tried = [model("a", false), model("b", false)];
+        let plan = simple(&tried, &book_none(), Preference::Quality);
+        for failure in failures {
+            let result = run_with(
+                &plan,
+                &clock,
+                &mut Pacer::new(),
+                &Cooldowns::new(),
+                &mut |_| Err(failure.clone()),
+            );
+            let message = result.value.unwrap_err();
+            assert_eq!(jargon_in(&message), None, "{failure:?}: {message}");
+        }
     }
 }

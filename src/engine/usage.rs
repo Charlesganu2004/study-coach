@@ -86,6 +86,12 @@ pub struct Overall {
     pub headline: String,
     /// Mean share left across models whose limit is known, 0 to 100.
     pub percent_left: Option<u8>,
+    /// How many of the usable models are not used up right now.
+    pub models_ready: usize,
+    /// How many models can be used at all: switched on, and with a key or on this PC.
+    pub models_total: usize,
+    /// Unix seconds when the first used-up model comes back, when that is known.
+    pub next_reset_at: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -705,6 +711,9 @@ impl UsageLedger {
                     "No models are connected yet. Add a free connection in Models to get started."
                         .to_string(),
                 percent_left: None,
+                models_ready: 0,
+                models_total: 0,
+                next_reset_at: None,
             };
         }
         let known: Vec<f64> = usable
@@ -758,6 +767,12 @@ impl UsageLedger {
             state,
             headline,
             percent_left,
+            models_ready: usable.len() - exhausted.len(),
+            models_total: usable.len(),
+            next_reset_at: exhausted
+                .iter()
+                .filter_map(|(_, meter)| meter.available_at)
+                .min(),
         }
     }
 
@@ -864,6 +879,9 @@ impl UsageLedger {
                 "state": overall.state.as_str(),
                 "headline": overall.headline,
                 "percent_left": overall.percent_left,
+                "models_ready": overall.models_ready,
+                "models_total": overall.models_total,
+                "next_reset_at": overall.next_reset_at,
             },
             "models": meters,
             "today": {
@@ -1514,6 +1532,29 @@ mod tests {
         );
         assert_eq!(overall.state, MeterState::Ok);
         assert_eq!(overall.percent_left, Some(62));
+    }
+
+    #[test]
+    fn overall_counts_ready_models_and_names_the_first_return() {
+        let mut ledger = UsageLedger::new();
+        let all = ledger.overall(&three_models(), 20);
+        assert_eq!((all.models_ready, all.models_total), (3, 3));
+        assert_eq!(all.next_reset_at, None);
+
+        ledger.block_until("a", 9_000, 20);
+        ledger.block_until("b", 7_000, 20);
+        let overall = ledger.overall(&three_models(), 20);
+        assert_eq!((overall.models_ready, overall.models_total), (1, 3));
+        assert_eq!(overall.next_reset_at, Some(7_000));
+
+        let body = ledger.usage_json(&three_models(), 20);
+        assert_eq!(body["overall"]["models_ready"], 1);
+        assert_eq!(body["overall"]["models_total"], 3);
+        assert_eq!(body["overall"]["next_reset_at"], 7_000);
+
+        let none = ledger.overall(&[], 20);
+        assert_eq!((none.models_ready, none.models_total), (0, 0));
+        assert_eq!(none.next_reset_at, None);
     }
 
     #[test]

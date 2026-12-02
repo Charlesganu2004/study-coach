@@ -763,6 +763,7 @@ impl App {
                 };
                 match result {
                     Ok(body) => Response::json(200, body),
+                    Err((503, message)) => self.unavailable_response(&message),
                     Err((status, message)) => Response::error(status, &message),
                 }
             }
@@ -786,6 +787,20 @@ impl App {
             }
             _ => Response::error(404, "That page or operation was not found."),
         }
+    }
+
+    /// The answer to a request that found no model: the sentence, why there was none, and
+    /// when the first resting model comes back.
+    fn unavailable_response(&mut self, message: &str) -> Response {
+        let unavailable = self.router.last_unavailable.take();
+        Response::json(
+            503,
+            json!({
+                "error": message,
+                "reason": unavailable.map_or("all-failed", |found| found.reason.as_str()),
+                "next_ready_at": unavailable.and_then(|found| found.next_ready_at),
+            }),
+        )
     }
 
     fn active_chat_profiles(&self) -> &[String] {
@@ -844,7 +859,24 @@ impl App {
                 "The active tutor group changed. Refresh your connections and send again.".into(),
             ));
         }
-        let conversations = tutor::messages(body, &ids, |text| self.contains_secret(text))?;
+        // Notes are sent only when the student chose some, with the rules of the other routes.
+        let notes = match body.get("source_ids") {
+            None => None,
+            Some(_) => {
+                let selected = self.selected_sources(body)?;
+                if self.contains_secret(&selected.to_string()) {
+                    return Err((
+                        400,
+                        "A configured credential cannot be used as study content.".into(),
+                    ));
+                }
+                Some(selected)
+            }
+        };
+        let grounded = notes.is_some();
+        let conversations = tutor::messages(body, &ids, notes.as_ref(), |text| {
+            self.contains_secret(text)
+        })?;
         let pool = self.model_pool();
         let (temperature, max_tokens, timeout_seconds) = self.call_numbers();
         let now = conductor::unix_now();
@@ -852,7 +884,7 @@ impl App {
         let mut jobs = Vec::with_capacity(ids.len());
         for (id, messages) in ids.iter().zip(&conversations) {
             let profile = self.profile(id)?;
-            let description = json!({"profile":id,"name":profile["name"],"model":profile["model"]});
+            let description = json!({"profile":id,"name":profile["name"],"model":profile["model"],"grounded":grounded});
             // Each selected model answers for itself: the plan holds that model only.
             let own = pool.only(id);
             let call = conductor::Call {

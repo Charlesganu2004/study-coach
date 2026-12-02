@@ -346,6 +346,14 @@ fn groq_style_headers_become_provider_basis_meters() {
     assert_eq!(meter["tokens"]["limit"], 6000);
     assert_eq!(meter["tokens"]["window"], "minute");
     assert!(meter["tokens"]["resets_at"].as_u64().unwrap() >= now());
+
+    // The reply said 5990 tokens are left this minute: a small request goes straight on, a
+    // request that needs more waits only until that allowance renews.
+    let at = now() * 1000;
+    assert_eq!(router.pacer.pause("groq-test", 25_000, 100, at).wait_ms, 0);
+    let pause = router.pacer.pause("groq-test", 25_000, 7000, at);
+    assert_eq!(pause.kind, router::PauseKind::Limit);
+    assert!((1..=9000).contains(&pause.wait_ms), "{}", pause.wait_ms);
 }
 
 #[test]
@@ -363,6 +371,9 @@ fn an_exhausted_pool_answers_with_a_sentence_and_no_status_text() {
         Some(json!({"question":"What does a unit test check?"})),
     );
     assert_eq!(status, 503);
+    assert_eq!(body["reason"], "all-failed");
+    let back = body["next_ready_at"].as_u64().unwrap();
+    assert!((now() + 100..=now() + 130).contains(&back), "{back}");
     let sentence = body["error"].as_str().unwrap();
     assert!(
         sentence.starts_with("None of the connected models"),
@@ -383,6 +394,8 @@ fn an_exhausted_pool_answers_with_a_sentence_and_no_status_text() {
         Some(json!({"question":"What does a unit test check?"})),
     );
     assert_eq!(status, 503);
+    assert_eq!(body["reason"], "all-resting");
+    assert!(body["next_ready_at"].as_u64().unwrap() > now());
     let sentence = body["error"].as_str().unwrap();
     assert!(
         sentence.starts_with("Every connected model is taking a break"),
@@ -408,6 +421,93 @@ fn with_no_connected_model_the_sentence_says_to_connect_one() {
         .as_str()
         .unwrap()
         .starts_with("No models are connected yet"));
+    assert_eq!(body["reason"], "needs-setup");
+    assert_eq!(body["next_ready_at"], Value::Null);
+    finish(app);
+}
+
+#[test]
+fn switching_every_model_off_answers_with_the_no_models_reason() {
+    let fake = FakeProvider::start(answering());
+    let mut app = test_app();
+    let id = connect(&mut app, "Only model", "only-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/models/preferences",
+        Some(json!({"enabled": {id: false}})),
+    );
+    assert_eq!(status, 200);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 503);
+    assert_eq!(body["reason"], "no-models");
+    assert_eq!(body["next_ready_at"], Value::Null);
+    assert_eq!(fake.count(), 0);
+    finish(app);
+}
+
+#[test]
+fn the_models_list_carries_the_provider_table_for_adding_a_free_model() {
+    let mut app = test_app();
+    let (status, body) = call(&mut app, "GET", "/api/models", None);
+    assert_eq!(status, 200);
+    let table = body["providers"].as_array().unwrap();
+    assert_eq!(table.len(), providers::offered_providers().len());
+    for entry in table {
+        for field in [
+            "id",
+            "label",
+            "endpoint",
+            "key_page",
+            "free_allowance",
+            "data_note",
+        ] {
+            assert!(
+                entry[field].as_str().is_some_and(|text| !text.is_empty()),
+                "{field}: {entry}"
+            );
+        }
+        assert!(entry["endpoint"].as_str().unwrap().starts_with("https://"));
+        assert!(entry["key_page"].as_str().unwrap().starts_with("https://"));
+    }
+    let find = |id: &str| table.iter().find(|entry| entry["id"] == id).unwrap();
+    assert_eq!(find("groq")["label"], "Groq");
+    assert_eq!(find("groq")["needs_card"], false);
+    assert_eq!(find("openai")["needs_card"], true);
+    assert_eq!(find("openrouter")["needs_card"], Value::Null);
+    // The table never carries a key.
+    assert!(!body["providers"].to_string().contains(TEST_KEY));
+    finish(app);
+}
+
+#[test]
+fn the_usage_overall_counts_ready_models_and_the_next_reset() {
+    let best = FakeProvider::start(limited());
+    let second = FakeProvider::start(answering());
+    let mut app = test_app();
+    connect(&mut app, "Big model", "big-120b", &best.endpoint);
+    connect(&mut app, "Small model", "small-8b", &second.endpoint);
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    assert_eq!(usage["overall"]["models_total"], 2);
+    assert_eq!(usage["overall"]["models_ready"], 2);
+    assert_eq!(usage["overall"]["next_reset_at"], Value::Null);
+
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 200);
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    assert_eq!(usage["overall"]["models_total"], 2);
+    assert_eq!(usage["overall"]["models_ready"], 1);
+    assert!(usage["overall"]["next_reset_at"].as_u64().unwrap() > now());
     finish(app);
 }
 
@@ -875,6 +975,129 @@ fn the_tutor_asks_every_selected_model_and_keeps_each_route() {
         "{sentence}"
     );
     assert_eq!((first.count(), second.count()), (1, 1));
+    finish(app);
+}
+
+#[test]
+fn a_tutor_with_chosen_notes_teaches_from_them_and_says_so() {
+    let fake = FakeProvider::start(always(
+        200,
+        &[],
+        reply("Notes say a unit test checks one function."),
+    ));
+    let mut app = test_app();
+    app.sources = json!({"sources":[
+        {"id":"S1","title":"Tests","text":QUOTE},
+        {"id":"S2","title":"Other","text":"Mutation testing changes code to see if tests notice."}
+    ],"next_source_id":3});
+    let id = connect(&mut app, "Tutor", "tutor-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/chat-profiles",
+        Some(json!({"profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200);
+
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What is a unit test?","mode":"discuss","source_ids":["S1"],"profiles":[id.clone()]}),
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["replies"][0]["grounded"], true);
+    assert_eq!(
+        body["replies"][0]["content"],
+        "Notes say a unit test checks one function."
+    );
+    let system = fake.hit(0)["body"]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("conversational study tutor"), "{system}");
+    assert!(system.contains("Teach from them"), "{system}");
+    assert!(system.contains("the notes do not cover it"), "{system}");
+    assert!(system.contains(QUOTE), "{system}");
+    assert!(!system.contains("Mutation testing"), "{system}");
+    assert!(!system.contains(TEST_KEY));
+
+    // Without chosen notes the tutor is what it was, and says it is not grounded.
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(json!({"message":"What is a unit test?","mode":"discuss","profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["replies"][0]["grounded"], false);
+    let plain = fake.hit(1)["body"]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !plain.contains("Notes:") && !plain.contains(QUOTE),
+        "{plain}"
+    );
+
+    // The same selection rules as the other routes.
+    for source_ids in [json!(["S9"]), json!([]), json!(["S1", "S1"]), json!("S1")] {
+        let (status, body) = call(
+            &mut app,
+            "POST",
+            "/api/chat",
+            Some(
+                json!({"message":"What is a unit test?","mode":"discuss","source_ids":source_ids,"profiles":[id.clone()]}),
+            ),
+        );
+        assert_eq!(status, 400, "{body}");
+    }
+    assert_eq!(fake.count(), 2);
+
+    // Notes that hold a saved key never reach a model.
+    app.sources["sources"][0]["text"] = json!(format!("The key is {TEST_KEY}."));
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What is a unit test?","mode":"discuss","source_ids":["S1"],"profiles":[id]}),
+        ),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"],
+        "A configured credential cannot be used as study content."
+    );
+    assert_eq!(fake.count(), 2);
+    finish(app);
+}
+
+#[test]
+fn a_tutor_that_fails_still_says_whether_it_was_grounded() {
+    let fake = FakeProvider::start(limited());
+    let mut app = test_app();
+    let id = connect(&mut app, "Tutor", "tutor-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/chat-profiles",
+        Some(json!({"profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What is a unit test?","mode":"quiz","source_ids":["S1"],"profiles":[id]}),
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body["replies"][0]["error"].is_string());
+    assert_eq!(body["replies"][0]["grounded"], true);
     finish(app);
 }
 

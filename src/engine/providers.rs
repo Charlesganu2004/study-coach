@@ -154,6 +154,24 @@ impl ProviderInfo {
         }
     }
 
+    /// The row as the entry of `providers` in `GET /api/models`: the words a learner reads
+    /// when adding a free model. `needs_card` is `null` when the provider does not say.
+    pub fn catalog_json(&self) -> Value {
+        json!({
+            "id": self.kind.id(),
+            "label": self.label,
+            "endpoint": self.chat_endpoint,
+            "key_page": self.key_page,
+            "needs_card": match self.card {
+                CardNeed::Yes => json!(true),
+                CardNeed::No => json!(false),
+                CardNeed::NotStated => Value::Null,
+            },
+            "free_allowance": self.free_allowance,
+            "data_note": self.data_use,
+        })
+    }
+
     /// The row as the JSON the interface shows.
     pub fn to_json(&self) -> Value {
         json!({
