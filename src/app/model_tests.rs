@@ -979,6 +979,129 @@ fn the_tutor_asks_every_selected_model_and_keeps_each_route() {
 }
 
 #[test]
+fn a_tutor_with_chosen_notes_teaches_from_them_and_says_so() {
+    let fake = FakeProvider::start(always(
+        200,
+        &[],
+        reply("Notes say a unit test checks one function."),
+    ));
+    let mut app = test_app();
+    app.sources = json!({"sources":[
+        {"id":"S1","title":"Tests","text":QUOTE},
+        {"id":"S2","title":"Other","text":"Mutation testing changes code to see if tests notice."}
+    ],"next_source_id":3});
+    let id = connect(&mut app, "Tutor", "tutor-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/chat-profiles",
+        Some(json!({"profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200);
+
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What is a unit test?","mode":"discuss","source_ids":["S1"],"profiles":[id.clone()]}),
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["replies"][0]["grounded"], true);
+    assert_eq!(
+        body["replies"][0]["content"],
+        "Notes say a unit test checks one function."
+    );
+    let system = fake.hit(0)["body"]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("conversational study tutor"), "{system}");
+    assert!(system.contains("Teach from them"), "{system}");
+    assert!(system.contains("the notes do not cover it"), "{system}");
+    assert!(system.contains(QUOTE), "{system}");
+    assert!(!system.contains("Mutation testing"), "{system}");
+    assert!(!system.contains(TEST_KEY));
+
+    // Without chosen notes the tutor is what it was, and says it is not grounded.
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(json!({"message":"What is a unit test?","mode":"discuss","profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["replies"][0]["grounded"], false);
+    let plain = fake.hit(1)["body"]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !plain.contains("Notes:") && !plain.contains(QUOTE),
+        "{plain}"
+    );
+
+    // The same selection rules as the other routes.
+    for source_ids in [json!(["S9"]), json!([]), json!(["S1", "S1"]), json!("S1")] {
+        let (status, body) = call(
+            &mut app,
+            "POST",
+            "/api/chat",
+            Some(
+                json!({"message":"What is a unit test?","mode":"discuss","source_ids":source_ids,"profiles":[id.clone()]}),
+            ),
+        );
+        assert_eq!(status, 400, "{body}");
+    }
+    assert_eq!(fake.count(), 2);
+
+    // Notes that hold a saved key never reach a model.
+    app.sources["sources"][0]["text"] = json!(format!("The key is {TEST_KEY}."));
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What is a unit test?","mode":"discuss","source_ids":["S1"],"profiles":[id]}),
+        ),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"],
+        "A configured credential cannot be used as study content."
+    );
+    assert_eq!(fake.count(), 2);
+    finish(app);
+}
+
+#[test]
+fn a_tutor_that_fails_still_says_whether_it_was_grounded() {
+    let fake = FakeProvider::start(limited());
+    let mut app = test_app();
+    let id = connect(&mut app, "Tutor", "tutor-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/chat-profiles",
+        Some(json!({"profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What is a unit test?","mode":"quiz","source_ids":["S1"],"profiles":[id]}),
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body["replies"][0]["error"].is_string());
+    assert_eq!(body["replies"][0]["grounded"], true);
+    finish(app);
+}
+
+#[test]
 fn one_model_grades_the_whole_quiz_where_it_can() {
     let better = FakeProvider::start(answering());
     let scripted: Script = Box::new(|index, _| {
