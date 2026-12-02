@@ -21,15 +21,17 @@ Study Coach shows a meter for each model. Each number has a basis, and the order
 | Cohere (trial key) | A trial key allows 1,000 calls a month and 20 chat requests a minute. | Not stated. | Not confirmed for trial keys. | Documented 20 requests a minute. The monthly cap is not tracked, because it has no window in the meter. | https://docs.cohere.com/docs/rate-limits , https://docs.cohere.com/docs/compatibility-api | 2026-12-01 |
 | OpenAI | No free allowance, as stated in the app's own provider table; OpenAI's pricing page was not rechecked for chat. You add credit and pay for use. The app lists it so you can connect a paid key; it is never added or used unless you saved a key. | Yes. | OpenAI's own data terms apply. | Provider headers, per minute, with duration-string resets. | https://developers.openai.com/api/docs/guides/rate-limits | 2026-12-01 |
 
-Starter models: the app fills in a starter model for each service so you never have to look up a name. Research on 1 December 2026 found some starters to be out of date or unconfirmed. Treat the starter as a suggestion and use "Refresh free models" to read the real list under your key.
+Adding a free model needs only a key. For Groq, Google Gemini, OpenRouter, NVIDIA and OpenAI the app asks the service for its list of models. That request needs no model name and uses none of your allowance. "Find my models" saves the connection with the best model from that live list, judged by the app's quality estimate, and a refresh then adds the others under the usual caps. The app may only add models that are free to use: for OpenRouter that means names ending in `:free`, and for Google Gemini only the free models in the table above. A refused key gets one sentence about the key, network trouble gets a different sentence, and a missing model is never blamed on the key. OpenRouter and NVIDIA list their models without a key, so the list alone cannot show that a key works: OpenRouter's key status endpoint (which needs the key and costs nothing) checks it, and NVIDIA gets one tiny chat request with the chosen model. The learner sees a model name only after opening "Choose a different model".
 
-| Service | Starter in the app | What the research found |
+A fixed starter name remains only where the app has no verified list address. Checked against the research reports on 2026-12-02. A test fails if any starter or suggested name is one the research marks retired or shut down.
+
+| Service | Starter in the app | Where the name comes from |
 |---|---|---|
-| Groq | `llama-3.3-70b-versatile` | Groq's deprecation page lists a shutdown of 16 August 2026 for it, yet its models page still lists it as production. The research default is `openai/gpt-oss-120b`. https://console.groq.com/docs/deprecations |
-| Google Gemini | `gemini-2.5-flash` | Deprecated, with shutdown on 2026-12-01; Google routes it to `gemini-3.5-flash-lite`. https://aistudio.google.com/docs/deprecations.md |
-| NVIDIA | `meta/llama-3.3-70b-instruct` | Not among the model ids the research confirmed in NVIDIA's list on that day. https://integrate.api.nvidia.com/v1/models |
-| SambaNova | `Meta-Llama-3.3-70B-Instruct` | Not one of the two free-tier models above, so the free limits do not apply to it. https://docs.sambanova.ai/docs/en/models/rate-limits |
-| OpenRouter, Cloudflare, Cohere, OpenAI | `openrouter/free`, `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `command-r-plus`, `gpt-4o-mini` | Not contradicted by the research, and not checked against a live list. |
+| Cloudflare Workers AI | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | On Cloudflare's own model page and in its JSON-mode list. https://developers.cloudflare.com/workers-ai/models/llama-3.3-70b-instruct-fp8-fast/ |
+| SambaNova | `gpt-oss-120b` | One of the two models its free tier names. https://docs.sambanova.ai/docs/en/models/rate-limits |
+| Cohere | `command-r-plus` | The trial-limit table names Command R+, but the research could not confirm the exact id string, so it is not confirmed. A refused name is reported as a missing model, never as a wrong key. https://docs.cohere.com/docs/rate-limits |
+
+Names removed from the app on 2026-12-02: `llama-3.3-70b-versatile` (Groq shutdown 2026-08-16), `gemini-2.5-flash` (Google shutdown 2026-12-01), `Meta-Llama-3.3-70B-Instruct` (not a SambaNova free-tier model), and the unlisted starters for OpenRouter, NVIDIA and OpenAI, which now come from the live list.
 
 ## Models on this PC
 
