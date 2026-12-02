@@ -36,6 +36,7 @@ const studyDisplay = (() => {
     get resolvedTheme() { return resolvedTheme(); },
     get motionChoice() { return motionChoice || 'full'; },
     get motion() { return motion(); },
+    get deviceReduced() { return systemReduced.matches; },
     setTheme(value) {
       if (!themes.includes(value)) return;
       theme = value;
@@ -204,9 +205,14 @@ function startDepthField(display) {
 function wireDisplayControls(display) {
   const theme = document.getElementById('theme-select');
   const motion = document.getElementById('motion-select');
+  const note = document.getElementById('motion-note');
+  // The control always shows the level the page runs at. When the device asks for
+  // reduced motion, Full cannot apply, so it is disabled and the page says why.
   const show = () => {
     theme.value = display.theme;
-    motion.value = display.motionChoice;
+    motion.querySelector('option[value="full"]').disabled = display.deviceReduced;
+    motion.value = display.motion;
+    note.hidden = !display.deviceReduced;
   };
   theme.addEventListener('change', () => display.setTheme(theme.value));
   motion.addEventListener('change', () => display.setMotion(motion.value));
@@ -221,9 +227,22 @@ function wireDisplayControls(display) {
   show();
 }
 
+// On phones the page list is one row that scrolls sideways: keep the current page in view.
+function keepActivePageInView() {
+  const nav = document.querySelector('.nav');
+  const reveal = () => {
+    const active = nav.querySelector('.nav-item.active');
+    if (!active || nav.scrollWidth <= nav.clientWidth) return;
+    nav.scrollLeft = Math.max(0, active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2);
+  };
+  new MutationObserver(reveal).observe(nav, { attributes: true, attributeFilter: ['class'], subtree: true });
+  reveal();
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   wireDisplayControls(studyDisplay);
   startDepthField(studyDisplay);
+  keepActivePageInView();
 
   const dialog = $('workspace-navigator');
   const opener = $('open-navigator');
