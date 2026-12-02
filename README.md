@@ -18,7 +18,7 @@ A Rust study coach answers questions from supplied course notes, quotes its evid
 
 Limits you should know about before you rely on it:
 
-- No live service was called while this version was tested. Every cloud path was exercised against local stand-ins, and the voice room against a stand-in Live socket and a fake microphone. See [docs/VERIFICATION-0.3.md](docs/VERIFICATION-0.3.md) for what was run and what was not.
+- The automated tests never call a live service: every cloud path was exercised against local stand-ins, and the voice room against a stand-in Live socket and a fake microphone. One separate check with real Groq and NVIDIA keys was made on 2 December 2026. Google Gemini, OpenRouter, the Live voice room and the browser's own speech were not tried live, and no real limit was hit. See [docs/VERIFICATION-0.3.md](docs/VERIFICATION-0.3.md) for what was run and what was not.
 - Free allowances and plans change often. [docs/PROVIDERS.md](docs/PROVIDERS.md) was checked on 1 December 2026 and the starter names on 2 December 2026. Adding a free model needs only a key, because the model is chosen from the provider's live list; use **Refresh free models** to read the real list again.
 - Your notes leave this computer for any cloud model or voice engine that answers, and some free services may use what you send to improve their products. Keep private notes out of those, or use a model on your own PC.
 - Quality scores are estimates until you run a check-up, which asks five fixed questions and is a small sample.

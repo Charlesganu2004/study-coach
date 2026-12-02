@@ -54,10 +54,30 @@ This section is from the earlier run on the same day and was not repeated.
 
 `python -I build_page.py` rebuilt `docs/architecture.html` from the two corrected figures, and the page was rendered at a desktop width in light and dark and at a phone width through the gate. The overflow check printed `"problems": []` and `pageScroll: 0`, and `phone {"pageOverflow":0,...}`. The desktop light image, copied to `docs/architecture.png`, was looked at. The dark and phone images were produced but only the overflow report was read for them.
 
+## Live check with real keys, 2026-12-02
+
+One check was made with the owner's real Groq and NVIDIA keys. These are the facts.
+
+- The app loaded the owner's Groq and NVIDIA keys itself. The check script never opened the key file. It used temporary data folders, and every response was scanned and held no key-shaped text.
+- Refresh found Ollama on this PC with 5 models and added 4 Groq and 8 NVIDIA models, using list calls only.
+- The Conductor chose NVIDIA nemotron-3-ultra-550b (quality estimate 0.97): a grounded answer with an exact quotation in 3.6 s.
+- Pinned to the bundled NVIDIA Lightning model, the answer failed the output check twice. The Conductor moved to the next model by itself and answered (38 s in total). Why NVIDIA Lightning fails the check is not yet known.
+- A three-question multiple-choice practice test was generated in 32 s. Grading a choice needed no model call.
+- The tutor's best-model reply took 2.4 s.
+- Groq 120B and Groq 20B answered in 0.8 s and 0.5 s with quotations, and the meters then showed Groq's own limits (1,000 requests a day, 8,000 tokens a minute).
+- Groq speech to text: a 1.2 s test tone sent through the dictation route came back in 0.4 s.
+- Defects found and fixed in this lane:
+  1. Refresh added models that cannot hold a conversation: two Groq speech models, an NVIDIA calibration model and a code-completion model. It now keeps only models that can chat.
+  2. A found model that the provider refuses for chat was rested and tried again. It is now switched off, remembered, and not added back by a refresh.
+  3. The overall headline averaged a per-minute window into "today": it said about 90% of today's allowance was left when 99.9% of the day's requests were. Day windows now decide, and a nearly empty per-minute window is said separately.
+  4. With only NVIDIA in use, the top-bar meter said only "Limit not published". It now also shows what was counted, for example "6 requests today, limit not published".
+  5. An answer that failed the output check was recorded with 0 tokens although the provider reported usage. It now records the reported tokens.
+
 ## What was not verified
 
-- **No live provider call.** No request with a real key was made to Groq, Google, OpenRouter, NVIDIA, Cloudflare, SambaNova, Cohere or OpenAI. Every cloud path ran against local stand-ins and made-up keys. The provider facts in [PROVIDERS.md](PROVIDERS.md) come from documentation read on 2026-12-01 and were not rechecked today. In particular, the key check and the best-model choice were run only against stand-in lists, so the shape of a real Groq, Gemini, OpenRouter, NVIDIA or OpenAI list, and Cohere's `command-r-plus` name, are unconfirmed.
-- **The voice room is tested against fakes.** There was no real microphone, no real browser speech recognition, no real Gemini Live service and no real Groq transcription. The Live model name and the token request match Google's pages, but no live session was opened.
+- **Only Groq and NVIDIA were called live, and only once.** The automated tests and the browser suites never call a real provider: every cloud path in them runs against local stand-ins and made-up keys. The one live check is the section above. Google Gemini, OpenRouter, Cloudflare, SambaNova, Cohere and OpenAI were not called, so the shape of their model lists, and Cohere's `command-r-plus` name, are unconfirmed. The provider facts in [PROVIDERS.md](PROVIDERS.md) come from documentation read on 2026-12-01 and were not rechecked today.
+- **No real limit was hit.** The takeover on a real refusal (a provider saying a limit or the daily allowance is used up) is still unproven against a live service. It is tested only against stand-ins.
+- **The voice room is tested against fakes.** There was no real microphone, no real browser speech recognition and no real Gemini Live service. Only Groq speech to text was tried live, with a test tone sent through the dictation route. The Live model name and the token request match Google's pages, but no live session was opened.
 - **`tests/live-ui.mjs` was not run.** It is opt-in and makes one real model request with a chosen key file, which this run must not do.
 - **The installer on Linux and macOS** and `scripts/package.sh` were not run. The Windows package was built and tested here, and its installer ran only into an isolated folder with no Start menu shortcut.
 - **Other browsers and systems.** Only headless Microsoft Edge on Windows was used. Chrome, Firefox, Safari, Linux and macOS were not.
