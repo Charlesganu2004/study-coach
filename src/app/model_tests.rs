@@ -979,6 +979,94 @@ fn the_tutor_asks_every_selected_model_and_keeps_each_route() {
 }
 
 #[test]
+fn asking_the_best_model_uses_the_whole_pool_not_the_saved_tutor_group() {
+    let fake = FakeProvider::start(always(
+        200,
+        &[],
+        reply("A valve keeps blood moving one way."),
+    ));
+    let mut app = test_app();
+    // The only ready model is not the default tutor; the default one still needs a key.
+    let id = connect(&mut app, "Stand-in", "stand-in-70b", &fake.endpoint);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(
+            json!({"message":"What does a heart valve do?","mode":"discuss","ask":"best","history":{"best":[]}}),
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let replies = body["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1, "{body}");
+    assert_eq!(replies[0]["content"], "A valve keeps blood moving one way.");
+    assert_eq!(replies[0]["route"]["model_id"], id);
+    assert_eq!(fake.count(), 1);
+    finish(app);
+}
+
+#[test]
+fn a_connection_is_tested_before_it_is_saved_and_a_bad_key_is_said_plainly() {
+    let accepting = FakeProvider::start(always(200, &[], reply("ready")));
+    let refusing = FakeProvider::start(always(
+        401,
+        &[],
+        json!({"error":{"message":"Invalid API key"}}).to_string(),
+    ));
+    let mut app = test_app();
+    let details = |endpoint: &str| json!({"provider":"custom","model":"test-model","endpoint":endpoint,"api_key":TEST_KEY});
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/connections/test",
+        Some(details(&accepting.endpoint)),
+    );
+    assert_eq!((status, &body["ok"]), (200, &json!(true)), "{body}");
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/connections/test",
+        Some(details(&refusing.endpoint)),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["reason"], "key");
+    assert!(
+        body["message"].as_str().unwrap().contains("not accepted"),
+        "{body}"
+    );
+    assert!(!body.to_string().contains(TEST_KEY));
+    // A test saves nothing.
+    assert!(app.connections.credentials("custom-1").is_none());
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/connections/test",
+        Some(
+            json!({"provider":"custom","model":"","endpoint":accepting.endpoint,"api_key":TEST_KEY}),
+        ),
+    );
+    assert_eq!(status, 400);
+    finish(app);
+}
+
+#[test]
+fn saving_the_same_connection_again_replaces_its_key_and_adds_nothing() {
+    let fake = FakeProvider::start(always(200, &[], reply("ready")));
+    let mut app = test_app();
+    let id = connect(&mut app, "Same", "same-model", &fake.endpoint);
+    let before = app.profiles.as_array().unwrap().len();
+    app.add_connection(&json!({"name":"Same","model":"same-model","endpoint":fake.endpoint,"api_key":"another-key-456"}))
+        .unwrap();
+    assert_eq!(app.profiles.as_array().unwrap().len(), before);
+    assert_eq!(
+        app.connections.credentials(&id).map(|(_, key)| key),
+        Some("another-key-456")
+    );
+    finish(app);
+}
+
+#[test]
 fn a_tutor_with_chosen_notes_teaches_from_them_and_says_so() {
     let fake = FakeProvider::start(always(
         200,

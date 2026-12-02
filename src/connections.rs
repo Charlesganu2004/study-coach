@@ -247,8 +247,19 @@ impl Connections {
             .filter(|endpoint| !endpoint.trim().is_empty())
             .map(str::trim)
             .unwrap_or_else(|| template["endpoint"].as_str().unwrap());
+        // The same name, service, address and model again is the learner pasting a new key:
+        // the saved connection is updated, never doubled.
+        let same = self.entries.iter().position(|entry| {
+            entry.endpoint == endpoint
+                && entry.name == field("name").unwrap_or_default()
+                && entry.model == field("model").unwrap_or_default()
+                && entry.provider_label == template["label"].as_str().unwrap()
+        });
         let connection = Connection {
-            id: format!("custom-{}", self.next_id),
+            id: match same {
+                Some(index) => self.entries[index].id.clone(),
+                None => format!("custom-{}", self.next_id),
+            },
             name: field("name")?.to_owned(),
             model: field("model")?.to_owned(),
             endpoint: endpoint.to_owned(),
@@ -262,12 +273,18 @@ impl Connections {
                 .to_owned(),
         };
         validate(&connection)?;
-        let next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or("Connection ID limit reached.")?;
+        let next_id = if same.is_some() {
+            self.next_id
+        } else {
+            self.next_id
+                .checked_add(1)
+                .ok_or("Connection ID limit reached.")?
+        };
         let mut entries = self.entries.clone();
-        entries.push(connection);
+        match same {
+            Some(index) => entries[index] = connection,
+            None => entries.push(connection),
+        }
         Self::persist(directory, &entries, next_id)?;
         self.entries = entries;
         self.next_id = next_id;

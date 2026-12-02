@@ -11,7 +11,7 @@ use crate::engine::providers;
 use crate::engine::quality::estimate_score;
 use crate::engine::router::SystemClock;
 use crate::engine::transport::{self, Request};
-use crate::engine::types::{LimitSnapshot, ModelEntry, Origin, ProviderKind, Task};
+use crate::engine::types::{Failure, LimitSnapshot, ModelEntry, Origin, ProviderKind, Task};
 use crate::eval;
 use std::collections::BTreeSet;
 
@@ -396,6 +396,60 @@ impl App {
                 ),
             });
         }
+    }
+
+    /// POST /api/connections/test: one tiny request with a key that is not saved yet, so a
+    /// wrong key or model name is found before anything is kept. Nothing is stored and the
+    /// answer never holds the key.
+    pub(super) fn test_connection(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+        let text = |name: &str| {
+            body[name]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let (Some(endpoint), Some(model), Some(key)) =
+            (text("endpoint"), text("model"), text("api_key"))
+        else {
+            return Err((400, "Paste your key and choose a model first.".into()));
+        };
+        if self.contains_secret(endpoint) || self.contains_secret(model) {
+            return Err((
+                400,
+                "A configured credential cannot appear in connection details.".into(),
+            ));
+        }
+        let kind = text("provider")
+            .and_then(ProviderKind::from_id)
+            .unwrap_or_else(|| ProviderKind::from_endpoint(endpoint));
+        let messages = json!([{"role": "user", "content": "Reply with the single word: ready."}]);
+        let payload = providers::chat_payload(kind, model, &messages, 0.0, 16);
+        let (_, _, timeout_seconds) = self.call_numbers();
+        let request = Request::post(endpoint, &payload)
+            .with_key(Some(key))
+            .with_timeout(timeout_seconds.min(30));
+        let failure = match transport::send(&request) {
+            Err(failure) => Some(failure),
+            Ok(reply) => providers::classify_failure(kind, &reply.meta, &reply.body, unix_now()),
+        };
+        Ok(match failure {
+            // A busy service still accepted the key.
+            None | Some(Failure::RateLimited { .. }) | Some(Failure::QuotaExhausted { .. }) => {
+                json!({"ok": true})
+            }
+            Some(Failure::Unauthorized) => json!({
+                "ok": false, "reason": "key",
+                "message": "This key was not accepted. Copy it again from the key page and paste it here.",
+            }),
+            Some(Failure::ModelUnavailable) => json!({
+                "ok": false, "reason": "model",
+                "message": "That model name was not found. Use the suggested one, or copy another from your provider.",
+            }),
+            Some(other) => json!({
+                "ok": false, "reason": "other",
+                "message": other.sentence(kind.label()),
+            }),
+        })
     }
 
     /// POST /api/models/checkup: ask one model the five fixed questions and keep how many

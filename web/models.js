@@ -19,7 +19,8 @@ const attemptWords = { ok: 'answered', limit: 'ran out of allowance', error: 'ha
 
 // ---------- Names and states ----------
 
-function modelName(id) { return modelBook.list.find(model => model.id === id)?.name || String(id ?? 'A model'); }
+// A model that is not in the list is called "A model": its internal id is never shown.
+function modelName(id) { return modelBook.list.find(model => model.id === id)?.name || 'A model'; }
 function modelProviderLabel(id) { return modelBook.list.find(model => model.id === id)?.provider_label || ''; }
 function routeName(route) {
   const known = modelBook.list.find(model => model.id === route.model_id);
@@ -62,6 +63,7 @@ function applyModelsBody(body) {
   updateSetupNotice();
   renderModelsPage();
   window.updateGuide?.();
+  if (takeoverRoutes) showTakeover(takeoverRoutes);
 }
 
 async function loadModels() {
@@ -120,23 +122,35 @@ function showRouteChip(slot, route) {
   if (chip) node.replaceChildren(chip); else node.replaceChildren();
 }
 
+// "4:10 PM": when a resting model comes back, from the Models list.
+function clockTime(unixSeconds) {
+  return new Date(unixSeconds * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
+
+// The banner appears only when a different model gave the answer than the one asked first.
 function takeoverSentence(route) {
   const attempts = Array.isArray(route?.attempts) ? route.attempts : [];
-  if (attempts.length < 2) return null;
-  const [first, second] = attempts;
-  const verb = ({ limit: 'ran out', timeout: 'took too long', 'failed-check': 'gave an answer that did not pass the check' })[first.outcome] || 'had a problem';
-  let text = `${modelName(first.model_id)} ${verb}, so ${modelName(second.model_id)} took over.`;
-  if (route.model_id && route.model_id !== second.model_id) text += ` ${modelName(route.model_id)} finished the job.`;
+  if (attempts.length < 2 || !route.model_id || attempts[0].model_id === route.model_id) return null;
+  const failed = attempts.find(attempt => attempt.outcome !== 'ok' && attempt.model_id !== route.model_id);
+  if (!failed) return null;
+  const verb = ({ limit: 'ran out', timeout: 'took too long', 'failed-check': 'gave an answer that did not pass the check' })[failed.outcome] || 'had a problem';
+  const answerer = modelBook.list.some(model => model.id === route.model_id) ? modelName(route.model_id) : routeName(route);
+  let text = `${modelName(failed.model_id)} ${verb}, so ${answerer} took over.`;
+  const until = failed.outcome === 'limit' ? modelBook.list.find(model => model.id === failed.model_id)?.cooldown_until : null;
+  if (Number.isFinite(until) && until > nowSeconds()) text += ` ${modelName(failed.model_id)} is back at ${clockTime(until)}.`;
   return text;
 }
 
+let takeoverRoutes = null;
+
 function showTakeover(routes) {
-  const text = [].concat(routes).map(takeoverSentence).find(Boolean);
+  takeoverRoutes = [].concat(routes);
+  const text = takeoverRoutes.map(takeoverSentence).find(Boolean);
   const banner = $('takeover-banner');
-  if (!text) { banner.replaceChildren(); return; }
+  if (!text) { takeoverRoutes = null; banner.replaceChildren(); return; }
   const dismiss = element('button', 'Dismiss', 'text-button');
   dismiss.type = 'button';
-  dismiss.addEventListener('click', () => banner.replaceChildren());
+  dismiss.addEventListener('click', () => { takeoverRoutes = null; banner.replaceChildren(); });
   banner.replaceChildren(meterIcon('low'), element('p', text), dismiss);
 }
 
@@ -388,7 +402,7 @@ function safeLink(url) {
 function starterModel(provider) {
   const bundled = app.state?.profiles?.find(profile => profile.provider === provider.id && !String(profile.id).startsWith('custom-'));
   if (bundled?.model) return bundled.model;
-  return provider.id === 'openrouter' ? 'openrouter/free' : '';
+  return provider.starter_model || '';
 }
 
 function renderWizardProviders() {
@@ -459,6 +473,14 @@ async function findMyModels(event) {
   $('wizard-result').replaceChildren();
   message('wizard-message', '');
   try {
+    // Ask the service once with this key before anything is saved, so a typo is caught here.
+    const test = await api('/api/connections/test', { method: 'POST', body: JSON.stringify({ provider: provider.id, model, endpoint, api_key: key }) });
+    if (!test.ok) {
+      message('wizard-message', test.message, true);
+      if (test.reason === 'model') { $('wizard-model-choice').open = true; $('wizard-model').focus(); }
+      else if (test.reason === 'key') $('wizard-key').focus();
+      return;
+    }
     const known = (app.state?.providers || []).some(item => item.id === provider.id && item.id !== 'custom');
     const state = await api('/api/connections', { method: 'POST', body: JSON.stringify({ provider: known ? provider.id : 'custom', name: `${provider.label} · ${model}`.slice(0, 80), model, endpoint, api_key: key }) });
     $('wizard-key').value = '';

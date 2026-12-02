@@ -46,6 +46,9 @@ pub struct ProviderInfo {
     pub free_allowance: &'static str,
     /// One plain sentence on what the provider does with what you send.
     pub data_use: &'static str,
+    /// A model that works on the provider's free tier, filled in so a learner never has to
+    /// look up a model name.
+    pub starter_model: &'static str,
 }
 
 static OFFERED: [ProviderInfo; 8] = [
@@ -57,6 +60,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::No,
         free_allowance: "Free with no card; your exact limits are shown in your Groq account and are at most about 30 requests a minute and 1,000 a day.",
         data_use: "Groq does not keep what you send by default, though it may log it for up to 30 days; whether free-plan text is used for training is not stated.",
+        starter_model: "llama-3.3-70b-versatile",
     },
     ProviderInfo {
         kind: ProviderKind::Gemini,
@@ -66,6 +70,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::No,
         free_allowance: "Free with no card for several models; Google does not publish the numbers, your limits are shown in AI Studio and reset at midnight Pacific time.",
         data_use: "On the free tier Google may use what you send to improve its products and people may read it, so keep private or sensitive notes out.",
+        starter_model: "gemini-2.5-flash",
     },
     ProviderInfo {
         kind: ProviderKind::OpenRouter,
@@ -75,6 +80,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "Free models only (their names end in :free): 20 requests a minute and 50 a day, with more each day once you have bought credit.",
         data_use: "What happens to your text depends on the company that runs each free model; your OpenRouter privacy settings decide which companies can be used.",
+        starter_model: "openrouter/free",
     },
     ProviderInfo {
         kind: ProviderKind::Nvidia,
@@ -84,6 +90,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "A free trial meant for prototyping; users report about 40 requests a minute, and NVIDIA does not publish limits.",
         data_use: "NVIDIA's trial terms apply; how it handles what you send could not be confirmed, so keep private notes out.",
+        starter_model: "meta/llama-3.3-70b-instruct",
     },
     ProviderInfo {
         kind: ProviderKind::Cloudflare,
@@ -93,6 +100,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "10,000 Neurons a day free (Cloudflare's unit of work), reset at midnight UTC, and up to 300 requests a minute; you also need your Cloudflare account ID.",
         data_use: "Cloudflare says it does not train on what you send and does not keep it after the answer in normal use.",
+        starter_model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     },
     ProviderInfo {
         kind: ProviderKind::SambaNova,
@@ -102,6 +110,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "Without a payment method, two models get 20 requests and 200,000 tokens a day; the models are previews and can disappear at short notice.",
         data_use: "SambaNova's data policy could not be confirmed, so keep private notes out.",
+        starter_model: "Meta-Llama-3.3-70B-Instruct",
     },
     ProviderInfo {
         kind: ProviderKind::Cohere,
@@ -111,6 +120,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "A trial key allows 1,000 calls a month and 20 requests a minute.",
         data_use: "Cohere's data policy for trial keys could not be confirmed, so keep private notes out.",
+        starter_model: "command-r-plus",
     },
     ProviderInfo {
         kind: ProviderKind::OpenAi,
@@ -120,6 +130,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::Yes,
         free_allowance: "There is no free allowance: you add credit and pay for what you use.",
         data_use: "OpenAI's own data terms apply to what you send; read them before sending private notes.",
+        starter_model: "gpt-4o-mini",
     },
 ];
 
@@ -169,6 +180,7 @@ impl ProviderInfo {
             },
             "free_allowance": self.free_allowance,
             "data_note": self.data_use,
+            "starter_model": self.starter_model,
         })
     }
 
@@ -448,6 +460,9 @@ pub fn classify_failure(
         400 | 413 | 415 | 422 => {
             if missing_model {
                 Failure::ModelUnavailable
+            } else if has("api key not valid") || has("api_key_invalid") {
+                // Google answers a wrong key with a 400, not a 401.
+                Failure::Unauthorized
             } else {
                 Failure::RequestRejected(info.message)
             }
@@ -1179,6 +1194,32 @@ mod tests {
                 resets_at: Some(1_000_600)
             }
         );
+    }
+
+    #[test]
+    fn google_answers_a_wrong_key_with_a_400_that_means_the_key_was_not_accepted() {
+        let failure = classify(
+            ProviderKind::Gemini,
+            400,
+            &[],
+            r#"[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]"#,
+        );
+        assert_eq!(failure, Failure::Unauthorized);
+        let other = classify(
+            ProviderKind::Gemini,
+            400,
+            &[],
+            r#"[{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}]"#,
+        );
+        assert!(matches!(other, Failure::RequestRejected(_)), "{other:?}");
+    }
+
+    #[test]
+    fn every_offered_provider_has_a_starter_model() {
+        for info in offered_providers() {
+            assert!(!info.starter_model.is_empty(), "{}", info.label);
+            assert_eq!(info.catalog_json()["starter_model"], info.starter_model);
+        }
     }
 
     #[test]
