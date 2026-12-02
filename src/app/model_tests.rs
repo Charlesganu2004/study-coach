@@ -346,6 +346,14 @@ fn groq_style_headers_become_provider_basis_meters() {
     assert_eq!(meter["tokens"]["limit"], 6000);
     assert_eq!(meter["tokens"]["window"], "minute");
     assert!(meter["tokens"]["resets_at"].as_u64().unwrap() >= now());
+
+    // The reply said 5990 tokens are left this minute: a small request goes straight on, a
+    // request that needs more waits only until that allowance renews.
+    let at = now() * 1000;
+    assert_eq!(router.pacer.pause("groq-test", 25_000, 100, at).wait_ms, 0);
+    let pause = router.pacer.pause("groq-test", 25_000, 7000, at);
+    assert_eq!(pause.kind, router::PauseKind::Limit);
+    assert!((1..=9000).contains(&pause.wait_ms), "{}", pause.wait_ms);
 }
 
 #[test]
@@ -363,6 +371,9 @@ fn an_exhausted_pool_answers_with_a_sentence_and_no_status_text() {
         Some(json!({"question":"What does a unit test check?"})),
     );
     assert_eq!(status, 503);
+    assert_eq!(body["reason"], "all-failed");
+    let back = body["next_ready_at"].as_u64().unwrap();
+    assert!((now() + 100..=now() + 130).contains(&back), "{back}");
     let sentence = body["error"].as_str().unwrap();
     assert!(
         sentence.starts_with("None of the connected models"),
@@ -383,6 +394,8 @@ fn an_exhausted_pool_answers_with_a_sentence_and_no_status_text() {
         Some(json!({"question":"What does a unit test check?"})),
     );
     assert_eq!(status, 503);
+    assert_eq!(body["reason"], "all-resting");
+    assert!(body["next_ready_at"].as_u64().unwrap() > now());
     let sentence = body["error"].as_str().unwrap();
     assert!(
         sentence.starts_with("Every connected model is taking a break"),
@@ -408,6 +421,93 @@ fn with_no_connected_model_the_sentence_says_to_connect_one() {
         .as_str()
         .unwrap()
         .starts_with("No models are connected yet"));
+    assert_eq!(body["reason"], "needs-setup");
+    assert_eq!(body["next_ready_at"], Value::Null);
+    finish(app);
+}
+
+#[test]
+fn switching_every_model_off_answers_with_the_no_models_reason() {
+    let fake = FakeProvider::start(answering());
+    let mut app = test_app();
+    let id = connect(&mut app, "Only model", "only-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/models/preferences",
+        Some(json!({"enabled": {id: false}})),
+    );
+    assert_eq!(status, 200);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 503);
+    assert_eq!(body["reason"], "no-models");
+    assert_eq!(body["next_ready_at"], Value::Null);
+    assert_eq!(fake.count(), 0);
+    finish(app);
+}
+
+#[test]
+fn the_models_list_carries_the_provider_table_for_adding_a_free_model() {
+    let mut app = test_app();
+    let (status, body) = call(&mut app, "GET", "/api/models", None);
+    assert_eq!(status, 200);
+    let table = body["providers"].as_array().unwrap();
+    assert_eq!(table.len(), providers::offered_providers().len());
+    for entry in table {
+        for field in [
+            "id",
+            "label",
+            "endpoint",
+            "key_page",
+            "free_allowance",
+            "data_note",
+        ] {
+            assert!(
+                entry[field].as_str().is_some_and(|text| !text.is_empty()),
+                "{field}: {entry}"
+            );
+        }
+        assert!(entry["endpoint"].as_str().unwrap().starts_with("https://"));
+        assert!(entry["key_page"].as_str().unwrap().starts_with("https://"));
+    }
+    let find = |id: &str| table.iter().find(|entry| entry["id"] == id).unwrap();
+    assert_eq!(find("groq")["label"], "Groq");
+    assert_eq!(find("groq")["needs_card"], false);
+    assert_eq!(find("openai")["needs_card"], true);
+    assert_eq!(find("openrouter")["needs_card"], Value::Null);
+    // The table never carries a key.
+    assert!(!body["providers"].to_string().contains(TEST_KEY));
+    finish(app);
+}
+
+#[test]
+fn the_usage_overall_counts_ready_models_and_the_next_reset() {
+    let best = FakeProvider::start(limited());
+    let second = FakeProvider::start(answering());
+    let mut app = test_app();
+    connect(&mut app, "Big model", "big-120b", &best.endpoint);
+    connect(&mut app, "Small model", "small-8b", &second.endpoint);
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    assert_eq!(usage["overall"]["models_total"], 2);
+    assert_eq!(usage["overall"]["models_ready"], 2);
+    assert_eq!(usage["overall"]["next_reset_at"], Value::Null);
+
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 200);
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    assert_eq!(usage["overall"]["models_total"], 2);
+    assert_eq!(usage["overall"]["models_ready"], 1);
+    assert!(usage["overall"]["next_reset_at"].as_u64().unwrap() > now());
     finish(app);
 }
 

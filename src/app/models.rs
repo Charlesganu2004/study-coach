@@ -537,6 +537,10 @@ impl App {
             "models": pool.models.iter().map(|entry| self.model_json(entry, &pool, now)).collect::<Vec<_>>(),
             "preference": self.router.preference.as_str(),
             "last_refresh": self.router.last_refresh,
+            "providers": providers::offered_providers()
+                .iter()
+                .map(providers::ProviderInfo::catalog_json)
+                .collect::<Vec<_>>(),
         })
     }
 

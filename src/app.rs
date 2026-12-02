@@ -763,6 +763,7 @@ impl App {
                 };
                 match result {
                     Ok(body) => Response::json(200, body),
+                    Err((503, message)) => self.unavailable_response(&message),
                     Err((status, message)) => Response::error(status, &message),
                 }
             }
@@ -786,6 +787,20 @@ impl App {
             }
             _ => Response::error(404, "That page or operation was not found."),
         }
+    }
+
+    /// The answer to a request that found no model: the sentence, why there was none, and
+    /// when the first resting model comes back.
+    fn unavailable_response(&mut self, message: &str) -> Response {
+        let unavailable = self.router.last_unavailable.take();
+        Response::json(
+            503,
+            json!({
+                "error": message,
+                "reason": unavailable.map_or("all-failed", |found| found.reason.as_str()),
+                "next_ready_at": unavailable.and_then(|found| found.next_ready_at),
+            }),
+        )
     }
 
     fn active_chat_profiles(&self) -> &[String] {

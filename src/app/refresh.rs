@@ -497,6 +497,7 @@ impl App {
                 Ok(()) => passed += 1,
                 Err(_) if only_failed_checks => {}
                 Err(sentence) => {
+                    self.router.last_unavailable = executed.result.unavailable;
                     let _ = self.save_engine();
                     return Err((503, sentence));
                 }

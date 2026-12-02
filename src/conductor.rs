@@ -12,6 +12,7 @@ use crate::engine::providers;
 use crate::engine::quality::QualityStore;
 use crate::engine::router::{
     self, Clock, CooldownChange, Cooldowns, Pacer, Plan, PlanInput, RunInput, RunResult, Success,
+    Unavailable,
 };
 use crate::engine::transport::Request;
 use crate::engine::types::{
@@ -114,6 +115,9 @@ pub struct RouterState {
     pub last_refresh: Option<u64>,
     /// The runtimes on this PC that answered the last refresh. `None` until one ran.
     pub seen_runtimes: Option<BTreeSet<&'static str>>,
+    /// Why the last request found no model to answer it, or `None` when it was answered.
+    /// Kept only for the reply to that request; it is never saved.
+    pub last_unavailable: Option<Unavailable>,
     /// Models whose daily window anchor was set in this run of the app.
     anchored: BTreeSet<String>,
 }
@@ -137,6 +141,7 @@ impl RouterState {
             context_windows: BTreeMap::new(),
             last_refresh: None,
             seen_runtimes: None,
+            last_unavailable: None,
             anchored: BTreeSet::new(),
         }
     }
@@ -661,6 +666,7 @@ impl<T> Executed<T> {
             }
             if let Some(snapshot) = side.and_then(|side| side.snapshot.as_ref()) {
                 usage.apply_snapshot(&event.model_id, snapshot);
+                router.pacer.observe(&event.model_id, snapshot);
                 if let Some(limit) = router::per_minute_from(snapshot) {
                     router.pacer.set_per_minute(&event.model_id, Some(limit));
                 }
@@ -744,5 +750,6 @@ pub fn conduct<T>(
     );
     router.pacer = pacer;
     executed.commit(router, usage, unix_now());
+    router.last_unavailable = executed.result.unavailable;
     (executed.result.value, executed.result.report)
 }
