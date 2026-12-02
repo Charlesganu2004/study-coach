@@ -4,7 +4,7 @@
 
 use crate::core::{self, Completion, Settings};
 use crate::retrieval;
-use crate::{connections, documents, study};
+use crate::{connections, documents, guide, study, tutor};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -74,6 +74,9 @@ struct App {
     history: Vec<Value>,
     profiles: Value,
     selected_profile: String,
+    guide_visible: bool,
+    // A workspace without an explicit group follows the selected study model.
+    chat_profiles: Option<Vec<String>>,
     keys: Keys,
     token: String,
     authority: String,
@@ -511,16 +514,22 @@ impl App {
         };
         let materials = read_entries("materials.json")?;
         let progress = read_entries("progress.json")?;
-        let selected_profile = if saved_settings.exists() {
-            let value: Value = serde_json::from_str(&load_text(&saved_settings, 4096)?)
-                .map_err(|_| "Saved app settings are invalid JSON.")?;
-            value["profile"]
-                .as_str()
-                .unwrap_or(DEFAULT_PROFILE)
-                .to_owned()
+        let preferences: Value = if saved_settings.exists() {
+            serde_json::from_str(&load_text(&saved_settings, 4096)?)
+                .map_err(|_| "Saved app settings are invalid JSON.")?
         } else {
-            DEFAULT_PROFILE.to_owned()
+            json!({})
         };
+        let selected_profile = preferences["profile"]
+            .as_str()
+            .unwrap_or(DEFAULT_PROFILE)
+            .to_owned();
+        let guide_visible = preferences["guide_visible"].as_bool().unwrap_or(true);
+        let chat_profiles = preferences
+            .get("chat_profiles")
+            .map(|value| tutor::profiles(value, &profiles))
+            .transpose()
+            .map_err(|_| "Saved tutor group contains unavailable or invalid profiles.")?;
         if !profiles
             .as_array()
             .unwrap()
@@ -541,6 +550,8 @@ impl App {
             history,
             profiles,
             selected_profile,
+            guide_visible,
+            chat_profiles,
             keys,
             token: random_token()?,
             authority,
@@ -560,7 +571,8 @@ impl App {
             "selected_profile":self.selected_profile,"keys":{"groq":!self.keys.groq.is_empty(),
             "nvidia":!self.keys.nvidia.is_empty()},"data_dir":self.directory.to_string_lossy(),
             "version":env!("CARGO_PKG_VERSION"),"csrf_token":self.token,"approach":self.approach,
-            "context_mode":self.context_mode,"providers":connections::catalog()})
+            "context_mode":self.context_mode,"providers":connections::catalog(),
+            "guide_visible":self.guide_visible,"chat_profiles":self.active_chat_profiles()})
     }
 
     fn authorized(&self, request: &Request) -> bool {
@@ -608,6 +620,31 @@ impl App {
                 content_type: "text/css; charset=utf-8",
                 body: include_str!("../web/print.css").as_bytes().to_vec(),
             },
+            ("GET", "/guide.css") => Response {
+                status: 200,
+                content_type: "text/css; charset=utf-8",
+                body: include_bytes!("../web/guide.css").to_vec(),
+            },
+            ("GET", "/guide.js") => Response {
+                status: 200,
+                content_type: "text/javascript; charset=utf-8",
+                body: include_bytes!("../web/guide.js").to_vec(),
+            },
+            ("GET", "/navigation.js") => Response {
+                status: 200,
+                content_type: "text/javascript; charset=utf-8",
+                body: include_bytes!("../web/navigation.js").to_vec(),
+            },
+            ("GET", "/tutor.css") => Response {
+                status: 200,
+                content_type: "text/css; charset=utf-8",
+                body: include_bytes!("../web/tutor.css").to_vec(),
+            },
+            ("GET", "/tutor.js") => Response {
+                status: 200,
+                content_type: "text/javascript; charset=utf-8",
+                body: include_bytes!("../web/tutor.js").to_vec(),
+            },
             ("GET", "/app.js") => Response {
                 status: 200,
                 content_type: "text/javascript; charset=utf-8",
@@ -622,9 +659,20 @@ impl App {
             ("GET", "/api/history") => Response::json(200, json!({"entries":self.history})),
             ("GET", "/api/materials") => Response::json(200, json!({"entries":self.materials})),
             ("GET", "/api/progress") => Response::json(200, self.progress_state()),
+            ("GET", path) if path.starts_with("/guide-art/") => match guide::art(path) {
+                Some(svg) => Response {
+                    status: 200,
+                    content_type: "image/svg+xml; charset=utf-8",
+                    body: svg.into_bytes(),
+                },
+                None => Response::error(404, "That guide illustration was not found."),
+            },
             ("POST", path)
                 if [
                     "/api/settings",
+                    "/api/guide-preference",
+                    "/api/chat-profiles",
+                    "/api/chat",
                     "/api/sources",
                     "/api/answer",
                     "/api/shutdown",
@@ -653,6 +701,9 @@ impl App {
                 };
                 let result = match path {
                     "/api/settings" => self.save_settings(&body),
+                    "/api/guide-preference" => self.save_guide_preference(&body),
+                    "/api/chat-profiles" => self.save_chat_profiles(&body),
+                    "/api/chat" => self.tutor_chat(&body),
                     "/api/sources" => self.add_source(&body),
                     "/api/connections" => self.add_connection(&body),
                     "/api/quiz" => self.create_quiz(&body),
@@ -704,6 +755,110 @@ impl App {
             }
             _ => Response::error(404, "That page or operation was not found."),
         }
+    }
+
+    fn active_chat_profiles(&self) -> &[String] {
+        self.chat_profiles
+            .as_deref()
+            .unwrap_or_else(|| std::slice::from_ref(&self.selected_profile))
+    }
+
+    fn write_preferences(
+        &self,
+        profile: &str,
+        guide_visible: bool,
+        chat_profiles: Option<&[String]>,
+    ) -> Result<(), (u16, String)> {
+        let mut value = json!({"profile": profile, "guide_visible": guide_visible});
+        if let Some(group) = chat_profiles {
+            value["chat_profiles"] = json!(group);
+        }
+        atomic_write(
+            &self.directory,
+            "settings.json",
+            value.to_string().as_bytes(),
+        )
+        .map_err(|error| (500, error))
+    }
+
+    fn save_guide_preference(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+        let visible = body["visible"].as_bool().ok_or((
+            400,
+            "Choose whether the workspace guide appears on Home.".into(),
+        ))?;
+        self.write_preferences(
+            &self.selected_profile,
+            visible,
+            self.chat_profiles.as_deref(),
+        )?;
+        self.guide_visible = visible;
+        Ok(json!({"guide_visible": visible}))
+    }
+
+    fn save_chat_profiles(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+        let group = tutor::profiles(&body["profiles"], &self.profiles)?;
+        self.write_preferences(&self.selected_profile, self.guide_visible, Some(&group))?;
+        self.chat_profiles = Some(group);
+        Ok(self.state())
+    }
+
+    fn tutor_chat(&self, body: &Value) -> Result<Value, (u16, String)> {
+        let ids = self.active_chat_profiles();
+        if body
+            .get("profiles")
+            .is_some_and(|snapshot| snapshot != &json!(ids))
+        {
+            return Err((
+                409,
+                "The active tutor group changed. Refresh your connections and send again.".into(),
+            ));
+        }
+        let conversations = tutor::messages(body, ids, |text| self.contains_secret(text))?;
+        let replies =
+            std::thread::scope(|scope| {
+                let mut calls = Vec::with_capacity(ids.len());
+                for (id, messages) in ids.iter().zip(conversations) {
+                    let profile = self.profile(id)?;
+                    let settings = self.model_settings(profile);
+                    let connection = self.connections.credentials(id);
+                    let description =
+                        json!({"profile":id,"name":profile["name"],"model":settings.model});
+                    calls.push((
+                        description,
+                        scope.spawn(move || {
+                            core::converse(messages, &settings, connection)
+                                .map(|completion| completion.text)
+                        }),
+                    ));
+                }
+                let mut replies = Vec::with_capacity(calls.len());
+                for (mut reply, worker) in calls {
+                    let result = worker
+                        .join()
+                        .unwrap_or_else(|_| Err("The tutor request was interrupted.".into()));
+                    match result {
+                        Ok(text) if self.contains_secret(&text) => reply["error"] = json!(
+                            "This tutor response contained a saved credential and was suppressed."
+                        ),
+                        Ok(text) if text.trim().is_empty() => {
+                            reply["error"] =
+                                json!("The model returned an empty reply. Try a shorter question.")
+                        }
+                        Ok(text) if text.len() > tutor::MAX_REPLY => {
+                            reply["error"] =
+                                json!("The response was too long. Ask for a shorter explanation.")
+                        }
+                        Ok(text) => reply["content"] = json!(text.trim()),
+                        Err(error) if self.contains_secret(&error) => {
+                            reply["error"] = json!("Provider request failed.")
+                        }
+                        Err(error) => reply["error"] = json!(error),
+                    }
+                    replies.push(reply);
+                }
+                Ok::<_, (u16, String)>(replies)
+            })?;
+        Ok(json!({"replies":replies}))
     }
 
     fn save_settings(&mut self, body: &Value) -> Result<Value, (u16, String)> {
@@ -774,12 +929,7 @@ impl App {
             self.keys.install();
             self.quiz = None;
         }
-        atomic_write(
-            &self.directory,
-            "settings.json",
-            json!({"profile":profile}).to_string().as_bytes(),
-        )
-        .map_err(|error| (500, error))?;
+        self.write_preferences(profile, self.guide_visible, self.chat_profiles.as_deref())?;
         self.selected_profile = profile.to_owned();
         Ok(self.state())
     }
@@ -953,14 +1103,32 @@ impl App {
     }
 
     fn remove_connection(&mut self, id: &str) -> Result<Value, (u16, String)> {
-        if self.selected_profile == id {
-            atomic_write(
-                &self.directory,
-                "settings.json",
-                json!({"profile":DEFAULT_PROFILE}).to_string().as_bytes(),
-            )
-            .map_err(|error| (500, error))?;
-            self.selected_profile = DEFAULT_PROFILE.to_owned();
+        if self.connections.credentials(id).is_none() {
+            return Err((400, "That custom connection was not found.".into()));
+        }
+        let next_profile = if self.selected_profile == id {
+            DEFAULT_PROFILE
+        } else {
+            &self.selected_profile
+        };
+        let next_group = self
+            .chat_profiles
+            .as_ref()
+            .map(|group| {
+                group
+                    .iter()
+                    .filter(|entry| entry.as_str() != id)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|group| !group.is_empty());
+        // Commit a valid selection before removing the referenced entry. A
+        // process interruption can leave an unused connection but never a
+        // saved selection referring to a connection that no longer exists.
+        if next_profile != self.selected_profile || next_group != self.chat_profiles {
+            self.write_preferences(next_profile, self.guide_visible, next_group.as_deref())?;
+            self.selected_profile = next_profile.to_owned();
+            self.chat_profiles = next_group;
         }
         self.connections
             .remove(&self.directory, id)
@@ -969,20 +1137,17 @@ impl App {
         Ok(self.state())
     }
 
-    fn model_request(
-        &self,
-        input: &str,
-        notes: &Value,
-        profile_id: &str,
-    ) -> Result<(Completion, Settings), (u16, String)> {
-        let profile = self
-            .profiles
+    fn profile(&self, profile_id: &str) -> Result<&Value, (u16, String)> {
+        self.profiles
             .as_array()
             .unwrap()
             .iter()
             .find(|profile| profile["id"] == profile_id)
-            .ok_or((400, "Choose an available model in Connections.".into()))?;
-        let settings = Settings {
+            .ok_or((400, "Choose an available model in Connections.".into()))
+    }
+
+    fn model_settings(&self, profile: &Value) -> Settings {
+        Settings {
             provider: profile["provider"].as_str().unwrap_or("").into(),
             model: profile["model"].as_str().unwrap_or("").into(),
             temperature: self.settings["temperature"].as_f64().unwrap_or(0.2),
@@ -990,7 +1155,16 @@ impl App {
             timeout_seconds: self.settings["timeout_seconds"].as_u64().unwrap_or(90),
             retries: self.settings["retries"].as_u64().unwrap_or(0) as u32,
             approach: self.approach.clone(),
-        };
+        }
+    }
+
+    fn model_request(
+        &self,
+        input: &str,
+        notes: &Value,
+        profile_id: &str,
+    ) -> Result<(Completion, Settings), (u16, String)> {
+        let settings = self.model_settings(self.profile(profile_id)?);
         let completion = if settings.provider == "openai-compatible" {
             let (endpoint, key) = self.connections.credentials(profile_id).ok_or((
                 400,
@@ -1540,10 +1714,11 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
         None if method == "POST" => return Err((411, "Content-Length is required.")),
         None => 0,
     };
-    let body_limit = if method == "POST" && path == "/api/import" {
-        MAX_BODY
-    } else {
-        256 * 1024
+    let body_limit = match (method.as_str(), path.as_str()) {
+        ("POST", "/api/import") => MAX_BODY,
+        // Four 12-turn histories may include escaped Unicode or control characters.
+        ("POST", "/api/chat") => 3 * 1024 * 1024,
+        _ => 256 * 1024,
     };
     if length > body_limit {
         return Err((413, "Request body is too large."));
@@ -1759,6 +1934,8 @@ mod tests {
             history: Vec::new(),
             profiles: json!([]),
             selected_profile: DEFAULT_PROFILE.into(),
+            guide_visible: true,
+            chat_profiles: None,
             keys: keys(),
             token: "0123456789abcdef".into(),
             authority: "127.0.0.1:4000".into(),
@@ -1939,6 +2116,94 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, random_token().unwrap());
+    }
+
+    #[test]
+    fn guide_assets_are_embedded_and_artwork_paths_are_allowlisted() {
+        let mut app = app();
+        for (path, mime) in [
+            ("/guide.css", "text/css"),
+            ("/guide.js", "text/javascript"),
+            ("/navigation.js", "text/javascript"),
+        ] {
+            let response = app.dispatch(&request("GET", path, None, None));
+            assert_eq!(response.status, 200, "{path}");
+            assert!(response.content_type.starts_with(mime));
+            assert!(!response.body.is_empty());
+        }
+        let mut pictures = BTreeSet::new();
+        for step in ["connect", "notes", "practice", "materials"] {
+            let path = format!("/guide-art/{step}.svg");
+            let response = app.dispatch(&request("GET", &path, None, None));
+            assert_eq!(response.status, 200, "{path}");
+            assert!(response.content_type.starts_with("image/svg+xml"));
+            let svg = String::from_utf8(response.body).unwrap();
+            assert!(svg.contains("viewBox=\"0 0 640 360\"") && svg.ends_with("</svg>"));
+            assert!(pictures.insert(svg));
+        }
+        for path in ["/guide-art/unknown.svg", "/guide-art/../settings.json"] {
+            assert_eq!(app.dispatch(&request("GET", path, None, None)).status, 404);
+        }
+    }
+
+    #[test]
+    fn guide_preference_survives_legacy_profile_updates_and_restart() {
+        let directory = storage_app().directory.clone();
+        atomic_write(&directory, "settings.json", br#"{"profile":"groq-20b"}"#).unwrap();
+        let open = || {
+            App::load(
+                directory.clone(),
+                "127.0.0.1:4000".into(),
+                "grounded".into(),
+                "full".into(),
+            )
+            .unwrap()
+        };
+        let mut app = open();
+        assert_eq!(app.state()["guide_visible"], true);
+        let mut change = request(
+            "POST",
+            "/api/guide-preference",
+            Some("http://127.0.0.1:4000"),
+            None,
+        );
+        change
+            .headers
+            .insert("content-type".into(), "application/json".into());
+        change.body = br#"{"visible":false}"#.to_vec();
+        assert_eq!(app.dispatch(&change).status, 403);
+        change
+            .headers
+            .insert("x-coach-token".into(), app.token.clone());
+        assert_eq!(app.dispatch(&change).status, 200);
+        assert_eq!(app.state()["selected_profile"], "groq-20b");
+        assert_eq!(app.state()["guide_visible"], false);
+        change.body = br#"{"visible":"false"}"#.to_vec();
+        assert_eq!(app.dispatch(&change).status, 400);
+        app.save_settings(&json!({"profile":DEFAULT_PROFILE}))
+            .unwrap();
+        drop(app);
+        let mut reopened = open();
+        assert_eq!(reopened.state()["selected_profile"], DEFAULT_PROFILE);
+        assert_eq!(reopened.state()["guide_visible"], false);
+        reopened
+            .save_guide_preference(&json!({"visible":true}))
+            .unwrap();
+        drop(reopened);
+        assert_eq!(open().state()["guide_visible"], true);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn guide_preference_write_failure_leaves_live_setting_intact() {
+        let mut app = storage_app();
+        fs::create_dir(app.directory.join("settings.json")).unwrap();
+        let error = app
+            .save_guide_preference(&json!({"visible":false}))
+            .unwrap_err();
+        assert_eq!(error.0, 500);
+        assert_eq!(app.state()["guide_visible"], true);
+        fs::remove_dir_all(&app.directory).unwrap();
     }
 
     fn storage_app() -> App {

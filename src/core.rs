@@ -192,12 +192,16 @@ fn build_payload(input: &str, notes: &Value, settings: &Settings) -> Result<Valu
         }
     }
     let user_data = json!({"sources": sources, "question": input});
-    let mut payload = json!({
-        "model": settings.model,
-        "messages": [
+    let messages = json!([
             {"role": "system", "content": prompt_fingerprint_material(&settings.approach)?},
             {"role": "user", "content": user_data.to_string()}
-        ],
+    ]);
+    messages_payload(messages, settings)
+}
+
+fn messages_payload(messages: Value, settings: &Settings) -> Result<Value, String> {
+    let mut payload = json!({
+        "model": settings.model, "messages": messages,
         "temperature": settings.temperature,
         "top_p": 1.0,
         "stream": false
@@ -433,9 +437,44 @@ fn complete(
     key: &str,
 ) -> Result<Completion, String> {
     let payload = build_payload(input, notes, settings)?;
+    send_payload(&payload, settings, endpoint, key)
+}
+
+/// Send a bounded conversation through the same provider validation, transport
+/// and retry path as the source-grounded study actions.
+pub(crate) fn converse(
+    messages: Value,
+    settings: &Settings,
+    custom: Option<(&str, &str)>,
+) -> Result<Completion, String> {
+    validate_generation(settings)?;
+    let payload = messages_payload(messages, settings)?;
+    if settings.provider == "openai-compatible" {
+        let (endpoint, key) = custom.ok_or("This saved connection is unavailable.")?;
+        let is_local = validate_endpoint(endpoint)?;
+        if !is_local && key.is_empty() {
+            return Err("Save this connection's API key in Connections.".into());
+        }
+        send_payload(&payload, settings, endpoint, key)
+    } else {
+        let provider = provider_details(&settings.provider)?;
+        let key = env::var(provider.key_env)
+            .ok()
+            .filter(|key| !key.is_empty())
+            .ok_or("Save this provider's API key in Connections.")?;
+        send_payload(&payload, settings, provider.endpoint, &key)
+    }
+}
+
+fn send_payload(
+    payload: &Value,
+    settings: &Settings,
+    endpoint: &str,
+    key: &str,
+) -> Result<Completion, String> {
     let started = Instant::now();
     for attempt in 1..=settings.retries + 1 {
-        let (status, body) = request(endpoint, key, &payload, settings.timeout_seconds)?;
+        let (status, body) = request(endpoint, key, payload, settings.timeout_seconds)?;
         if (200..300).contains(&status) {
             return decode_completion(&body, started.elapsed().as_secs_f64() * 1000.0, attempt);
         }

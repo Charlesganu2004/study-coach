@@ -161,6 +161,22 @@ export async function startDemoHarness(options = {}) {
       assert.equal(payload.model, fixtureModel);
       assert.equal(payload.stream, false);
       assert.equal(typeof payload.messages?.[0]?.content, 'string');
+      if (payload.messages[0].content.startsWith('You are a conversational')) {
+        // Tutor chat sends a plain conversation rather than the grounded source envelope.
+        const latest = payload.messages[payload.messages.length - 1].content;
+        const quiz = payload.messages[0].content.includes('practice tutor');
+        const turns = payload.messages.filter(item => item.role === 'user').length;
+        const reply = quiz
+          ? (turns === 1
+            ? `Let us practise ${latest}. Question 1: in one sentence, what does a unit test check?`
+            : 'Close. A unit test checks one function in isolation. Next question: what does an integration test check?')
+          : `Here is the idea behind "${latest}". A unit test checks one function in isolation, while an integration test checks how components work together. Local demonstration fixture reply.`;
+        calls.push({ kind: 'tutor', question: latest, model: payload.model, source_id: null, source_count: 0 });
+        const chat = JSON.stringify({ choices: [{ message: { content: reply } }], usage: { prompt_tokens: 180, completion_tokens: 60 } });
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(chat) });
+        response.end(chat);
+        return;
+      }
       const input = JSON.parse(payload.messages[1].content);
       const source = input.sources.find(item => item.title === sourceTitle);
       assert.ok(source, 'The real request must contain the demonstration source.');

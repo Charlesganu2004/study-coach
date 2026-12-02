@@ -14,9 +14,10 @@ const { chromium } = require(process.env.STUDY_COACH_PLAYWRIGHT || 'playwright')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const evidence = process.env.STUDY_COACH_UI_EVIDENCE || await mkdtemp(path.join(os.tmpdir(), 'study-coach-new-ui-'));
 await mkdir(evidence, { recursive: true });
-const assets = new Map(await Promise.all(['index.html', 'app.js', 'materials.js', 'app.css', 'print.css'].map(async name => [name === 'index.html' ? '/' : `/${name}`, await readFile(path.join(root, 'web', name))])));
+const assets = new Map(await Promise.all(['index.html', 'app.js', 'navigation.js', 'studio.js', 'guide.js', 'tutor.js', 'materials.js', 'app.css', 'guide.css', 'tutor.css', 'print.css'].map(async name => [name === 'index.html' ? '/' : `/${name}`, await readFile(path.join(root, 'web', name))])));
 const citation = { source_id: 'S3', quote: 'A unit test checks one function in isolation.' };
 const state = {
+  guide_visible: false,
   version: '0.2.0', csrf_token: 'isolated-ui-fixture-token', data_dir: 'Isolated browser fixture',
   sources: [{ id: 'S3', title: 'Testing concepts', text: `${citation.quote} An integration test checks collaborating components.` }],
   profiles: [

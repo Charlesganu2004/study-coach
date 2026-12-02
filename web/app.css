@@ -120,3 +120,59 @@ main{min-width:0;padding:0 46px;max-width:1688px}.topbar{display:flex;justify-co
   .study-heading h1 { font-family: Georgia, serif; font-weight: 400; font-size: 52px; }
   .study-heading h1 em { font-style: italic; }
 }
+
+/* Keep the primary routes in view and give long study sessions a keyboard shortcut. */
+.nav-item { text-decoration: none; }
+.nav { margin-top: clamp(28px, 5vh, 55px); gap: 5px; }
+.sidebar { overflow-y: auto; }
+.nav-item:focus-visible, #open-navigator:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#open-navigator {
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  min-height: 42px; padding: 7px 12px; border: 1px solid var(--line); border-radius: var(--small-radius);
+  background: #14262c; color: var(--ink); font: inherit; cursor: pointer;
+}
+#open-navigator:hover { background: #1e393c; border-color: #60998d; }
+#open-navigator svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+#open-navigator kbd, .navigator-keys kbd { border: 1px solid #52716e; padding: .15em .44em; border-radius: 4px; color: #c5dad4; font: .84em/1.3 ui-monospace, monospace; }
+#workspace-navigator {
+  box-sizing: border-box; width: min(33em,calc(100vw - 28px)); max-height: 84dvh; padding: 1.5em;
+  margin: auto; overflow: auto; border: 1px solid #527670; border-radius: 18px;
+  font: 400 clamp(16px,.9vw,48px)/1.45 'Segoe UI',system-ui,sans-serif; color: var(--ink);
+  background: linear-gradient(142deg,#193036,#0e1e25 80%); box-shadow: 0 2em 5em #050c12a8;
+}
+#workspace-navigator::backdrop { background: #071219bd; }
+.navigator-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 1em; }
+.navigator-header h2 { margin: 0; font: 400 1.75em/1.1 Georgia,serif; letter-spacing: -.045em; }
+#close-navigator { font-size: .85em; min-height: 36px; }
+#navigator-search { width: 100%; min-height: 44px; padding: .72em .9em; border: 1px solid #60988a; border-radius: 8px; background: #0c1a20; font-size: 1em; color: var(--ink); }
+#navigator-options { margin: .8em 0 0; padding: 0; list-style: none; }
+#navigator-options li { display:flex; align-items:center; gap: .9em; padding: .55em .7em; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+#navigator-options li[aria-selected="true"] { background: #213e40; border-color: #6a9e94; }
+#navigator-options li:hover { background-color: #254448; }
+#navigator-options svg { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+#navigator-options strong, #navigator-options small { display: block; }
+#navigator-options strong { color: var(--ink); font-size: .99em; font-weight: 600; }
+#navigator-options small, #navigator-empty, .navigator-keys { color: var(--muted); font-size: .8em; }
+.navigator-keys { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: 1em 0 0; }
+.navigator-keys kbd:not(:first-child):not(:nth-child(2)) { margin-left: .6em; }
+.studio-model { display: block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
+.studio-model[hidden] { display:none; }
+.studio-orbit.model-ready > .studio-art, .studio-orbit.model-ready > .studio-core { opacity:0; }
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.motion-off) #workspace-navigator[open] { animation:navigator-enter .19s cubic-bezier(.2,.8,.2,1) both; }
+}
+@keyframes navigator-enter { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@media screen and (min-width:6000px) { .app-shell { zoom:3.4; } }
+@media screen and (max-width:900px) {
+  #open-navigator span, #open-navigator kbd { display:none; }
+  #open-navigator { min-width:42px; padding:6px; }
+}
+@media screen and (max-width:680px) {
+  .sidebar { overflow:visible; }
+  .nav { display:flex; flex-wrap:wrap; gap:4px; margin-top:12px; }
+  .nav-item { flex:1 1 22%; padding:6px 3px; }
+  .workspace-breadcrumb { gap:5px; }
+  .topbar-tools { gap:5px; }
+  #workspace-navigator { padding:16px; }
+  .navigator-keys { display:none; }
+}

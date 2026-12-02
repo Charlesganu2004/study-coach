@@ -1,8 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const app = { state: null, page: 'study', answer: null, quiz: null, busy: false, closing: false, closed: false };
-const pages = ['study', 'quiz', 'materials', 'notes', 'history', 'settings'];
-const labels = { study: 'Your study workspace', quiz: 'Your practice test', materials: 'Your study materials', notes: 'Your source library', history: 'Your learning history', settings: 'Your model connections' };
+const pages = ['study', 'tutor', 'quiz', 'materials', 'notes', 'history', 'settings'];
+const labels = { study: 'Home', tutor: 'Tutor chat', quiz: 'Practice test', materials: 'Study materials', notes: 'My notes', history: 'Past questions', settings: 'Connections' };
 const byteLength = text => new TextEncoder().encode(text).length;
 
 function element(tag, text, className) {
@@ -140,6 +140,8 @@ function sourceSelectionRequest(prefix) {
 }
 function renderState(state) {
   app.state = state;
+  window.renderHomeGuide?.(state.guide_visible ?? true);
+  window.renderTutorState?.(state);
   const selection = state.selected_profile || 'groq-120b';
   $('profile').replaceChildren();
   for (const profile of state.profiles) {
@@ -156,8 +158,10 @@ function renderState(state) {
   setConnection();
   renderConnections();
 }
-async function navigate(page, focus = true) {
-  if (!pages.includes(page)) page = 'study';
+async function navigate(page, focus = true, historyMode = 'push') {
+  if (app.closing || app.closed) return;
+  if (page === 'home' || !pages.includes(page)) page = 'study';
+  const previous = app.page;
   app.page = page;
   for (const name of pages) $(`page-${name}`).hidden = name !== page;
   for (const button of document.querySelectorAll('.nav-item')) {
@@ -166,9 +170,21 @@ async function navigate(page, focus = true) {
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   }
   $('page-label').textContent = labels[page];
+  document.title = labels[page] + ' | Study Coach';
   document.body.classList.toggle('exam-mode', page === 'quiz' && Boolean(app.quiz));
-  history.replaceState(null, '', `#${page}`);
-  if (focus) $('main').focus({ preventScroll: true });
+  const hash = page === 'study' ? '#home' : '#' + page;
+  if (location.hash !== hash) {
+    if (historyMode === 'push' && previous !== page) history.pushState(null, '', hash);
+    else history.replaceState(null, '', hash);
+  }
+  if (focus) {
+    const section = $('page-' + page);
+    let heading = $(section.getAttribute('aria-labelledby'));
+    if (page === 'quiz' && app.quiz) heading = $('quiz-exam').hidden ? $('quiz-summary-title') : $('quiz-question');
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
+    if (previous !== page) window.scrollTo({top: 0, behavior: 'instant'});
+  }
   if (page === 'history') await loadHistory();
   if (page === 'materials') await window.loadMaterials?.();
   if (page === 'quiz') await loadQuizProgress();
@@ -532,7 +548,11 @@ async function loadHistory() {
     }
   } catch (error) { list.replaceChildren(element('p', error.message, 'notice error')); }
 }
-document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => navigate(button.dataset.page)));
+document.querySelectorAll('[data-page]').forEach(control => control.addEventListener('click', event => {
+  if (control.matches('a') && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)) return;
+  event.preventDefault();
+  navigate(control.dataset.page);
+}));
 document.querySelectorAll('[data-question]').forEach(button => button.addEventListener('click', () => {
   $('question').value = button.dataset.question;
   $('question').focus();
@@ -770,7 +790,7 @@ $('close-tab').addEventListener('click', () => {
   window.close();
   $('shutdown-help').textContent = 'If your browser keeps this tab open, press Ctrl+W to close it. Press F11 to show hidden browser controls. Reopen Study Coach from its shortcut or StartStudyCoach.cmd.';
 });
-window.addEventListener('hashchange', () => { if (!app.closing && !app.closed) navigate(location.hash.slice(1), false); });
+window.addEventListener('hashchange', () => navigate(location.hash.slice(1), true, 'sync'));
 
 // The background projects a small 3D point field onto a high density canvas.
 // No library, remote asset, tracking, or network request is used for the effect.
@@ -833,7 +853,7 @@ function initializeMotion() {
   function resize() {
     width = innerWidth;
     height = innerHeight;
-    const density = Math.min(devicePixelRatio || 1, 3);
+    const density = Math.min(devicePixelRatio || 1, 3, Math.sqrt(40_000_000 / (width * height)), 16384 / Math.max(width, height));
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
     if (context) context.setTransform(density, 0, 0, density, 0, 0);
@@ -861,6 +881,6 @@ function initializeMotion() {
 initializeMotion();
 
 (async () => {
-  try { renderState(await api('/api/state')); await navigate(location.hash.slice(1) || 'study', false); }
+  try { renderState(await api('/api/state')); await navigate(location.hash.slice(1), false, 'sync'); }
   catch (error) { $('connection-status').textContent = 'App unavailable'; message('global-error', error.message, true); }
 })();
