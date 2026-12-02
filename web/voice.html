@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Voice room | Study Coach</title>
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/voice.css">
+  <script src="/voice-display.js"></script>
+  <script src="/voice.js" defer></script>
+  <script src="/voice-live.js" defer></script>
+  <script src="/voice-relay.js" defer></script>
+</head>
+<body data-state="idle">
+  <main class="room" id="room" aria-labelledby="room-title">
+    <section class="room-main">
+      <header class="room-head">
+        <h1 id="room-title">Talk to your tutor</h1>
+        <p class="engine"><span class="engine-label">Voice engine</span><strong id="engine-name">Checking what is ready…</strong></p>
+        <p id="engine-summary" class="muted"></p>
+        <p class="leaves"><strong>What leaves this computer:</strong> <span id="engine-leaves">Nothing yet.</span></p>
+      </header>
+
+      <section class="stage" aria-label="What is happening now">
+        <div class="orb" id="orb" data-state="idle" aria-hidden="true">
+          <i class="ring ring-one"></i><i class="ring ring-two"></i>
+          <svg class="icon icon-idle" viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM6 11.5a6 6 0 0 0 12 0M12 17.5V21M9 21h6"/></svg>
+          <svg class="icon icon-listening" viewBox="0 0 24 24"><path d="M4 12h.01M8 9v6M12 5v14M16 8v8M20 12h.01"/></svg>
+          <svg class="icon icon-thinking" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg>
+          <svg class="icon icon-speaking" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+        </div>
+        <p id="state-word" class="state-word" role="status" aria-live="polite">Ready</p>
+        <p id="state-detail" class="muted state-detail"></p>
+      </section>
+
+      <div class="controls" role="group" aria-label="How to talk">
+        <button id="talk" class="big" type="button" aria-pressed="false" aria-describedby="talk-hint">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM6 11.5a6 6 0 0 0 12 0M12 17.5V21M9 21h6"/></svg>
+          <span class="big-text"><strong id="talk-label">Hold to talk</strong><small id="talk-hint">Hold this button, or hold Space while it is selected</small></span>
+        </button>
+        <button id="hands-free" class="big" type="button" aria-pressed="false" aria-describedby="hands-free-hint">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 18 0v4a2 2 0 0 1-2 2h-2v-6h4M3 12v4a2 2 0 0 0 2 2h2v-6H3"/></svg>
+          <span class="big-text"><strong id="hands-free-label">Hands-free</strong><small id="hands-free-hint">Just talk. The tutor answers when you stop.</small></span>
+        </button>
+      </div>
+      <p class="keys"><kbd>Esc</kbd> stops the tutor talking. <button id="end" class="text-button" type="button" hidden>End this conversation</button></p>
+
+      <div id="notice" class="notice" role="status" hidden>
+        <p id="notice-text"></p>
+        <button id="notice-action" class="action" type="button" hidden></button>
+      </div>
+
+      <details id="notes" class="notes">
+        <summary>Notes the tutor can use <span id="notes-summary" class="muted">none</span></summary>
+        <div id="notes-list" class="notes-list"></div>
+        <p class="field-hint" id="notes-hint">Tick the notes you want to talk about. Only ticked notes are shared, and they go to whoever answers.</p>
+      </details>
+    </section>
+
+    <section class="captions" aria-labelledby="captions-title">
+      <div class="captions-head"><h2 id="captions-title">Captions</h2><span id="saved-note" class="muted" role="status"></span></div>
+      <div id="captions" class="log" role="log" aria-live="off" tabindex="0" aria-label="Everything said in this conversation">
+        <p id="captions-empty" class="empty">What you and the tutor say appears here as you talk.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

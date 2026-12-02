@@ -749,3 +749,6 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
 .card-study-text { max-width: none; margin: var(--space-2) 0 0; font-size: var(--fs-lg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .card-study-result { margin: 0 0 var(--space-3); font-size: var(--fs-lg); font-weight: 600; }
 .card-study-actions .button { min-height: 2.75rem; }
+
+/* The Voice room is its own document; the frame fills the page and the room scrolls inside it. */
+.voice-frame { display: block; width: 100%; height: clamp(34rem, calc(100dvh - var(--topbar-height) - 11rem), 80rem); border: 1px solid var(--line); border-radius: var(--radius-3); background: var(--paper); }

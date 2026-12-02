@@ -285,6 +285,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const destinations = [
     { page: 'study', description: 'Ask a question about your notes', terms: 'home guide tour start study help ask question skip' },
     { page: 'tutor', description: 'Chat about a concept and get quizzed', terms: 'tutor chat ai conversation hints multiple models talk' },
+    { page: 'voice', description: 'Talk to your tutor and hear it answer', terms: 'voice speak talk speech microphone mic listen hands-free dictate say aloud' },
     { page: 'notes', description: 'Add notes or import a file', terms: 'upload pdf screenshot slides excel video documents paste import add' },
     { page: 'notes', title: 'Remove notes', description: 'Delete a note, or the sample notes', terms: 'delete remove sample clear erase', target: '#note-list' },
     { page: 'quiz', description: 'Take a test or revisit missed questions', terms: 'exam quiz review practice test retry missed questions' },

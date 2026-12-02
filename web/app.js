@@ -1,9 +1,9 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const app = { state: null, page: 'study', answer: null, quiz: null, busy: false, closing: false, closed: false };
-const pages = ['study', 'tutor', 'quiz', 'materials', 'notes', 'history', 'settings'];
-const morePages = ['tutor', 'history', 'settings'];
-const labels = { study: 'Home', tutor: 'Tutor chat', quiz: 'Practice test', materials: 'Study materials', notes: 'My notes', history: 'Past questions', settings: 'Models' };
+const pages = ['study', 'tutor', 'voice', 'quiz', 'materials', 'notes', 'history', 'settings'];
+const morePages = ['tutor', 'voice', 'history', 'settings'];
+const labels = { study: 'Home', tutor: 'Tutor chat', voice: 'Voice room', quiz: 'Practice test', materials: 'Study materials', notes: 'My notes', history: 'Past questions', settings: 'Models' };
 const byteLength = text => new TextEncoder().encode(text).length;
 
 function element(tag, text, className) {
@@ -272,6 +272,8 @@ async function navigate(page, focus = true, historyMode = 'push') {
     heading.focus({preventScroll: true});
     if (previous !== page) window.scrollTo({top: 0, behavior: 'instant'});
   }
+  if (previous === 'voice' && page !== 'voice') window.leaveVoicePage?.();
+  if (page === 'voice') window.openVoicePage?.();
   if (page === 'settings') window.openModelsPage?.();
   if (page === 'history') await loadHistory();
   if (page === 'materials') await window.loadMaterials?.();

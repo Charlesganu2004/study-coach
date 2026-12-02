@@ -17,6 +17,7 @@
   <script src="/meters.js" defer></script>
   <script src="/models.js" defer></script>
   <script src="/tutor.js" defer></script>
+  <script src="/voice-page.js" defer></script>
   <script src="/materials.js" defer></script>
 </head>
 <body>
@@ -30,6 +31,7 @@
       <nav class="nav" aria-label="Workspace pages">
         <a class="nav-item active" href="#home" data-page="study" aria-controls="page-study" aria-current="page"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M6 10v10h12V10M10 20v-6h4v6"/></svg>Home</a>
         <a class="nav-item nav-secondary" href="#tutor" data-page="tutor" aria-controls="page-tutor"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H9l-5 4zM8 8h8M8 12h5"/></svg>Tutor chat</a>
+        <a class="nav-item nav-secondary" href="#voice" data-page="voice" aria-controls="page-voice"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM6 11.5a6 6 0 0 0 12 0M12 17.5V21M9 21h6"/></svg>Voice room</a>
         <a class="nav-item" href="#quiz" data-page="quiz" aria-controls="page-quiz"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10l2 3v13H5V7zM9 4v4h6V4M8 14l3 3 5-6"/></svg>Practice test</a>
         <a class="nav-item" href="#materials" data-page="materials" aria-controls="page-materials"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6l2 2 2-2h6v14h-6l-2 2-2-2H4zM12 7v14"/></svg>Study materials</a>
         <a class="nav-item" href="#notes" data-page="notes" aria-controls="page-notes"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l3 3v15H5zM8 9h8M8 13h8M8 17h5"/></svg>My notes <span class="count" id="note-count">0</span></a>
@@ -48,7 +50,7 @@
           <div id="fuel-meter" class="fuel-meter"></div>
           <button id="menu-toggle" class="menu-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="topbar-menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
           <div id="topbar-menu" class="topbar-menu">
-            <nav class="menu-pages" aria-label="More pages"><a class="menu-page" href="#tutor" data-page="tutor">Tutor chat</a><a class="menu-page" href="#history" data-page="history">Past questions</a><a class="menu-page" href="#settings" data-page="settings">Models</a></nav>
+            <nav class="menu-pages" aria-label="More pages"><a class="menu-page" href="#tutor" data-page="tutor">Tutor chat</a><a class="menu-page" href="#voice" data-page="voice">Voice room</a><a class="menu-page" href="#history" data-page="history">Past questions</a><a class="menu-page" href="#settings" data-page="settings">Models</a></nav>
             <label class="pref"><span class="pref-label">Theme</span><select id="theme-select" aria-label="Colour theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label class="pref"><span class="pref-label">Motion</span><select id="motion-select" aria-label="Motion"><option value="full">Full</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label><label class="pref"><span class="pref-label">Text size</span><select id="size-select" aria-label="Text size"><option value="small">Smaller</option><option value="default">Default</option><option value="large">Larger</option></select></label><button id="motion-toggle" class="legacy-motion" type="button" hidden tabindex="-1" aria-hidden="true"></button><span id="connection-status" class="connection">Connecting…</span><button id="close-app" class="close-app" type="button" aria-label="Close Study Coach" title="Close Study Coach"><span aria-hidden="true">×</span><span class="close-label">Close Study Coach</span></button>
           </div>
         </div>
@@ -202,6 +204,10 @@
             <p id="tutor-status" class="field-hint" role="status" aria-live="polite"></p>
           </div>
         </div>
+      </section>
+      <section id="page-voice" class="page voice-page" aria-labelledby="voice-title" hidden>
+        <div class="page-heading"><p class="eyebrow">Talk it through</p><h1 id="voice-title">Voice room</h1><p>Talk to your tutor and hear it answer. Allow the microphone when your browser asks.</p></div>
+        <iframe id="voice-frame" class="voice-frame" title="Voice room" allow="microphone"></iframe>
       </section>
       <section id="page-settings" class="page models-page" aria-labelledby="settings-title" hidden>
         <div class="page-heading"><p class="eyebrow">Choose how you study</p><h1 id="settings-title">Your study models.</h1><p>Study Coach picks the best model that is ready and switches by itself when one runs out. Switch models on or off here, and add more free ones.</p></div>

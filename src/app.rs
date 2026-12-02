@@ -6,6 +6,9 @@
 mod model_tests;
 mod models;
 mod refresh;
+mod voice;
+#[cfg(test)]
+mod voice_tests;
 
 use self::models::{merge_reports, Checked, Guard};
 use crate::conductor::{self, RouterState, ROUTER_FILE, USAGE_FILE};
@@ -14,6 +17,7 @@ use crate::engine::router::SystemClock;
 use crate::engine::transport;
 use crate::engine::types::Task;
 use crate::engine::usage::UsageLedger;
+use crate::engine::voice as voice_engine;
 use crate::retrieval;
 use crate::{connections, documents, guide, study, tutor};
 use serde_json::{json, Value};
@@ -102,6 +106,7 @@ struct App {
     progress: Vec<Value>,
     router: RouterState,
     usage: UsageLedger,
+    conversations: voice::Conversations,
 }
 
 #[derive(Debug)]
@@ -126,6 +131,8 @@ const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
     ("/tokens.css", CSS, include_bytes!("../web/tokens.css")),
     ("/meters.css", CSS, include_bytes!("../web/meters.css")),
     ("/models.css", CSS, include_bytes!("../web/models.css")),
+    ("/voice", HTML, include_bytes!("../web/voice.html")),
+    ("/voice.css", CSS, include_bytes!("../web/voice.css")),
     ("/app.js", JS, include_bytes!("../web/app.js")),
     ("/guide.js", JS, include_bytes!("../web/guide.js")),
     ("/navigation.js", JS, include_bytes!("../web/navigation.js")),
@@ -133,12 +140,42 @@ const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
     ("/materials.js", JS, include_bytes!("../web/materials.js")),
     ("/meters.js", JS, include_bytes!("../web/meters.js")),
     ("/models.js", JS, include_bytes!("../web/models.js")),
+    ("/voice-page.js", JS, include_bytes!("../web/voice-page.js")),
+    (
+        "/voice-display.js",
+        JS,
+        include_bytes!("../web/voice-display.js"),
+    ),
+    ("/voice.js", JS, include_bytes!("../web/voice.js")),
+    ("/voice-live.js", JS, include_bytes!("../web/voice-live.js")),
+    (
+        "/voice-relay.js",
+        JS,
+        include_bytes!("../web/voice-relay.js"),
+    ),
+    (
+        "/voice-worklet.js",
+        JS,
+        include_bytes!("../web/voice-worklet.js"),
+    ),
 ];
+
+/// Which Content-Security-Policy a response carries. The voice page is its own document and
+/// is the only one that may open a socket to the live voice service.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Policy {
+    Main,
+    Voice,
+}
+
+const MAIN_POLICY: &str = "default-src 'self'; connect-src 'self'; frame-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+const VOICE_POLICY: &str = "default-src 'self'; connect-src 'self' wss://generativelanguage.googleapis.com; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'self'; form-action 'none'";
 
 struct Response {
     status: u16,
     content_type: &'static str,
     body: Vec<u8>,
+    policy: Policy,
 }
 
 impl Response {
@@ -147,6 +184,7 @@ impl Response {
             status,
             content_type: "application/json; charset=utf-8",
             body: body.to_string().into_bytes(),
+            policy: Policy::Main,
         }
     }
 
@@ -587,6 +625,7 @@ impl App {
             Some(text) => RouterState::from_json(&text)?,
             None => RouterState::new(),
         };
+        let conversations = voice::Conversations::load(&directory)?;
         let preferences: Value = if saved_settings.exists() {
             serde_json::from_str(&load_text(&saved_settings, 4096)?)
                 .map_err(|_| "Saved app settings are invalid JSON.")?
@@ -611,7 +650,15 @@ impl App {
         {
             return Err("Saved model profile is no longer supported.".into());
         }
-        let public_data = json!([sources, history, materials, progress, profiles]).to_string();
+        let public_data = json!([
+            sources,
+            history,
+            materials,
+            progress,
+            profiles,
+            conversations.data()
+        ])
+        .to_string();
         if keys.contains_secret(&public_data) || connections.contains_secret(&public_data) {
             return Err("Saved study data contains a configured credential. Remove it locally before continuing.".into());
         }
@@ -638,6 +685,7 @@ impl App {
             progress,
             router,
             usage,
+            conversations,
         })
     }
 
@@ -707,6 +755,11 @@ impl App {
                     status: 200,
                     content_type,
                     body: bytes.to_vec(),
+                    policy: if request.path == "/voice" {
+                        Policy::Voice
+                    } else {
+                        Policy::Main
+                    },
                 };
             }
         }
@@ -717,11 +770,13 @@ impl App {
             ("GET", "/api/progress") => Response::json(200, self.progress_state()),
             ("GET", "/api/models") => Response::json(200, self.models_body()),
             ("GET", "/api/usage") => Response::json(200, self.usage_body()),
+            ("GET", "/api/voice/options") => Response::json(200, self.voice_options()),
             ("GET", path) if path.starts_with("/guide-art/") => match guide::art(path) {
                 Some(svg) => Response {
                     status: 200,
                     content_type: "image/svg+xml; charset=utf-8",
                     body: svg.into_bytes(),
+                    policy: Policy::Main,
                 },
                 None => Response::error(404, "That guide illustration was not found."),
             },
@@ -749,6 +804,9 @@ impl App {
                     "/api/models/preferences",
                     "/api/models/checkup",
                     "/api/context",
+                    "/api/voice/session",
+                    "/api/voice/transcribe",
+                    "/api/voice/transcript",
                 ]
                 .contains(&path) =>
             {
@@ -784,6 +842,11 @@ impl App {
                     "/api/models/preferences" => self.save_model_preferences(&body),
                     "/api/models/checkup" => self.checkup_model(&body),
                     "/api/context" => self.context_estimate(&body),
+                    "/api/voice/session" => self.voice_session(&body, voice_engine::TOKEN_BASE),
+                    "/api/voice/transcribe" => {
+                        self.voice_transcribe(&body, voice_engine::TRANSCRIBE_URL)
+                    }
+                    "/api/voice/transcript" => self.voice_transcript(&body),
                     "/api/export/docx" => {
                         if self.contains_secret(&body.to_string()) {
                             return Response::error(
@@ -792,7 +855,7 @@ impl App {
                             );
                         }
                         return match documents::docx(&body) {
-                            Ok(bytes) => Response { status: 200, content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", body: bytes },
+                            Ok(bytes) => Response { status: 200, content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", body: bytes, policy: Policy::Main },
                             Err(message) => Response::error(400, &message),
                         };
                     }
@@ -948,7 +1011,11 @@ impl App {
                 )
             };
             let call = conductor::Call {
-                task: Task::TutorChat,
+                task: if body["mode"].as_str() == Some("voice") {
+                    Task::VoiceTurn
+                } else {
+                    Task::TutorChat
+                },
                 messages,
                 strict_json: false,
                 pin,
@@ -1083,7 +1150,8 @@ impl App {
                     self.history,
                     self.materials,
                     self.progress,
-                    self.profiles
+                    self.profiles,
+                    self.conversations.data()
                 ]),
                 key,
             )
@@ -1319,7 +1387,8 @@ impl App {
                     self.history,
                     self.materials,
                     self.progress,
-                    self.profiles
+                    self.profiles,
+                    self.conversations.data()
                 ]),
                 key,
             ) {
@@ -2027,6 +2096,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
         ("POST", "/api/import") => MAX_BODY,
         // Four 12-turn histories may include escaped Unicode or control characters.
         ("POST", "/api/chat") => 3 * 1024 * 1024,
+        ("POST", "/api/voice/transcribe") => voice::TRANSCRIBE_BODY_LIMIT,
         _ => 256 * 1024,
     };
     if length > body_limit {
@@ -2060,8 +2130,12 @@ fn write_response(stream: &mut TcpStream, response: &Response) -> std::io::Resul
         502 => "Bad Gateway",
         _ => "Error",
     };
-    write!(stream,"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n\r\n",
-        response.status,reason,response.content_type,response.body.len())?;
+    let policy = match response.policy {
+        Policy::Main => MAIN_POLICY,
+        Policy::Voice => VOICE_POLICY,
+    };
+    write!(stream,"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: microphone=(self)\r\nContent-Security-Policy: {}\r\n\r\n",
+        response.status,reason,response.content_type,response.body.len(),policy)?;
     stream.write_all(&response.body)?;
     stream.flush()
 }
@@ -2258,6 +2332,7 @@ mod tests {
             progress: Vec::new(),
             router: RouterState::new(),
             usage: UsageLedger::new(),
+            conversations: voice::Conversations::default(),
         }
     }
 

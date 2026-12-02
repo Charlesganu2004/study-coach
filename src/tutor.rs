@@ -12,7 +12,7 @@ const GROUNDING: &str = "The student chose the notes below for this conversation
 
 /// The system message for a tutor: its instruction and, when notes were chosen, the notes.
 /// The caller has already limited the notes to the saved sources the student picked.
-fn system_message(instruction: &str, notes: Option<&Value>) -> String {
+pub(crate) fn system_message(instruction: &str, notes: Option<&Value>) -> String {
     let Some(notes) = notes else {
         return instruction.to_owned();
     };
@@ -68,6 +68,7 @@ pub(crate) fn messages(
     let instruction = match body["mode"].as_str() {
         Some("discuss") => "You are a conversational study tutor. Answer the student's latest message in plain text and build on this tutor's conversation. Explain reasoning clearly, correct misconceptions and invite a relevant follow-up when useful.",
         Some("quiz") => "You are a conversational practice tutor. Ask exactly one question about the student's topic, then wait for the student's answer. On following turns, assess their answer, explain any gap or give a hint when requested. Do not reveal the answer before the student tries or explicitly requests it. Keep each response focused on one question and use plain text.",
+        Some("voice") => "You are a conversational voice tutor. The student speaks to you and hears your reply read aloud. Answer in two or three short spoken sentences of plain everyday words. Use no lists, headings, tables, symbols or markdown, and spell out anything that is hard to say aloud. Build on this conversation, and end with one short follow-up question when it helps.",
         _ => return Err((400, "Choose discussion or quiz mode.".into())),
     };
     let message = bounded(&body["message"], MAX_USER)
