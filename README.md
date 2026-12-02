@@ -2,6 +2,29 @@
 
 A Rust study coach answers questions from supplied course notes, quotes its evidence, and compares free hosted models with a reproducible evaluation.
 
+## What is new in 0.3
+
+**A team of models, chosen for you.** Study Coach now looks at every model you can use and picks the best one for each request. If that model runs out of free allowance or fails, the request moves to the next best one without asking, and a banner says which model took over and why. It only ever uses models you connected yourself and models running on your own PC. You can change the rule to balanced, fastest, or save allowance in **Settings**. The default is best quality. [How the choice is made](docs/ARCHITECTURE.md).
+
+**Meters and one refresh button.** Each model shows how many requests and tokens you have used, how much of its allowance is left, and a warning before it runs out. Where a service does not publish its limits, the meter says "limit not published" instead of guessing. **Refresh free models** looks for models on your PC and for new ones under keys you already saved. It costs no allowance.
+
+**Adding a free model.** **Add a free model** in Settings lists the free services, says whether each needs a card, tells you what happens to your text, and checks your key before saving it. The facts, with where each came from and the date checked, are in [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+**The voice room.** Talk to the tutor and hear it answer, with **Hold to talk** or **Hands-free**. The first engine is Google Gemini Live on its free tier. A relay engine uses your browser's speech and the model team as a fallback. A short recording can also be turned into text with Groq. Audio is never saved; only a transcript of words is, under **Past conversations**. The room tells you what leaves your computer before it starts.
+
+**The interface, from phone to 5K.** The layout and text scale smoothly from a 360 pixel phone to screens beyond 4K, in light and dark themes (or follow your system), with motion you can reduce or switch off and a text size control. The first-run tour can be skipped and turned off for good.
+
+**Starting empty.** A new workspace has no notes in it. Add your own, or choose to add the sample notes and remove them again.
+
+Limits you should know about before you rely on it:
+
+- No live service was called while this version was tested. Every cloud path was exercised against local stand-ins, and the voice room against a stand-in Live socket and a fake microphone. See [docs/VERIFICATION-0.3.md](docs/VERIFICATION-0.3.md) for what was run and what was not.
+- Free allowances and plans change often. [docs/PROVIDERS.md](docs/PROVIDERS.md) was checked on 1 December 2026 and some starter model names may already be out of date; use **Refresh free models** to read the real list.
+- Your notes leave this computer for any cloud model or voice engine that answers, and some free services may use what you send to improve their products. Keep private notes out of those, or use a model on your own PC.
+- Quality scores are estimates until you run a check-up, which asks five fixed questions and is a small sample.
+- Tutor chats are not saved, and replies arrive in one piece rather than word by word. OpenAI Realtime voice is not built in.
+- The service answers one request at a time, so a slow model can make the page wait.
+
 ## Study workspace upgrade
 
 The illustrated workspace scales to native 4K and 5K. The book, recall cards and orbital paths move independently. Turn motion off in the top bar or use your device's reduced-motion setting. [5K workspace](docs/demo/upgrade-checks/5k-study.png)
@@ -10,7 +33,7 @@ Create practice tests with 1 to 30 questions: multiple choice, open response, fi
 
 Import text, Markdown, CSV/TSV, DOCX, PPTX, XLSX, PDF, screenshots and captions into editable source previews. Windows native extraction/OCR handles Office documents, PDFs and images. Videos use a supplied transcript or embedded captions when FFmpeg is installed; automatic speech transcription is not included. Choose or type note styles and document types, then save study notes with relationship diagrams, flashcards, or original acronym/song-text memory aids.
 
-Download editable Word documents with diagrams, save the printable document as PDF, or copy formatted content for pasting into OneNote. Connections lists bundled models and six service templates, with add/select/remove for custom OpenAI-compatible model IDs and endpoints. Provider account access and charges depend on the selected service.
+Download editable Word documents with diagrams, save the printable document as PDF, or copy formatted content for pasting into OneNote. Settings lists every model Study Coach can use, with eight service templates plus any OpenAI-compatible endpoint you add or run on your own PC. Provider account access and charges depend on the selected service.
 
 See [architecture and trust boundaries](docs/ARCHITECTURE.md), [upgrade plan](docs/UPGRADE_PLAN.md), and [verification](docs/UPGRADE_VERIFICATION.md). The [updated walkthrough](docs/demo/study-coach-upgrade.webm) uses a visibly labelled local model fixture; it demonstrates the interface and actual local transport, not cloud-model quality. The original real-cloud demonstration remains in the recorded-demo section below.
 
@@ -20,25 +43,32 @@ Milestone 1 evaluation is complete locally: 50 examples, three runs per model, 4
 
 ## Install the application
 
-Download and extract the [Windows ZIP](https://github.com/Charlesganu2004/study-coach/releases/download/v0.2.0/StudyCoach-0.2.0-x86_64-pc-windows-gnu.zip). Open the extracted folder and double-click `StartStudyCoach.cmd`. It starts the included service and opens Study Coach in your browser. For a Start menu shortcut, run `.\install.ps1` inside that folder. [Installation and removal guide](docs/INSTALL.md)
+Download and extract the [Windows ZIP](https://github.com/Charlesganu2004/study-coach/releases/download/v0.2.0/StudyCoach-0.2.0-x86_64-pc-windows-gnu.zip). Open the extracted folder and double-click `StartStudyCoach.cmd`. It starts the included service and opens Study Coach in your browser. For a Start menu shortcut, run `.\install.ps1` inside that folder. [Installation and removal guide](docs/INSTALL.md) The linked ZIP is version 0.2.0. To use 0.3, run it from source or from the built executable as described under **Run version 0.3**.
 
 Use the X labelled **Close Study Coach** at the top right to stop the app. If an answer is running, closing waits for it to finish. Saved notes, history, settings, and keys remain available when you reopen the launcher. If the browser keeps the closed page open, close that tab with `Ctrl+W`. The X remains visible when browser controls are hidden.
 
-First launch creates a separate application data folder and a blank `.env` file. Open **Connections**, choose a model, paste your own key, and save. Keys are never included in the package or returned to the browser. The local credential file is not an encrypted secret vault. Existing project keys are not automatically copied into an installation.
+First launch creates a separate application data folder and a blank `.env` file. Open **Settings**, choose **Add a free model**, pick a service, paste your own key, and save. Study Coach tests the key before it keeps it. If a model is running on your PC (for example Ollama or LM Studio), choose **Refresh free models** and it appears without a key. Keys are never included in the package or returned to the browser. The local credential file is not an encrypted secret vault. Existing project keys are not automatically copied into an installation.
 
 Use **My notes** to import your course material, check the extracted text, and save it. In **Practice test**, select the sources, question format and length for a test. In **Study materials**, choose the sources, output type and study style. Generation and free-text grading can send the relevant material to your selected model. Account quotas apply to hosted models.
 
-Developers can start the same interface from source:
+## Run version 0.3
 
-```sh
-cargo run --locked --bin study-coach-app
-```
-
-On this Windows machine, use the installed GNU toolchain:
+From source, in PowerShell, inside this folder. The command compiles the app and opens it in your browser. The window prints the address it is using.
 
 ```powershell
 & "$env:USERPROFILE\.cargo\bin\cargo.exe" +stable-x86_64-pc-windows-gnu run --locked --bin study-coach-app
 ```
+
+On a machine whose default Rust toolchain works, `cargo run --locked --bin study-coach-app` does the same.
+
+From the built executable, build it once and start it. Nothing needs to be installed. `curl.exe`, which Windows includes, must be on `PATH`.
+
+```powershell
+& "$env:USERPROFILE\.cargo\bin\cargo.exe" +stable-x86_64-pc-windows-gnu build --locked --release --bin study-coach-app
+.\target\release\study-coach-app.exe
+```
+
+Useful options: `--data-dir PATH` keeps the data in another folder (a good way to try it on empty data), `--port N` picks the port, `--no-open` does not open the browser. Run `study-coach-app.exe --help` for the full list. Use the X labelled **Close Study Coach** to stop it.
 
 The interface includes animated 3D geometry, pointer parallax, and a high density canvas background. Use the top bar's motion control to pause effects; your device's reduced motion preference always takes priority. Notes and answers remain readable without animation. Developers can explicitly reuse a local key file with `study-coach-app --credentials-file PATH`; it is read without copying it into app data.
 
@@ -63,7 +93,7 @@ cargo run --locked --release -- validate
 
 ## Configure free access
 
-Create keys yourself in [Groq Console](https://console.groq.com/keys) and [NVIDIA Build](https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b). Use Groq's Free Plan and NVIDIA's Free Endpoint access. The program cannot inspect account billing settings. It never switches to a paid provider or alternative model automatically.
+Create keys yourself in [Groq Console](https://console.groq.com/keys) and [NVIDIA Build](https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b). Use Groq's Free Plan and NVIDIA's Free Endpoint access. The program cannot inspect account billing settings. It switches models automatically only among connections you saved and models on your PC, and never to a service you did not connect.
 
 Windows users can enter keys through hidden local prompts:
 

@@ -24,15 +24,15 @@ Reopen Study Coach from its Start menu shortcut or `StartStudyCoach.cmd`. Close 
 
 ## Keys and user data
 
-First launch creates a separate application data folder and a blank `.env` file. The browser setup accepts API keys locally, and the program never includes developer keys in a package. The default model is Groq `openai/gpt-oss-120b`. NVIDIA `nvidia/nemotron-3.5-lightning-30b-a3b` is an alternative.
+First launch creates a separate application data folder and a blank `.env` file, and Study Coach starts with no notes in it. Open **Settings** and choose **Add a free model**. The program never includes developer keys in a package, and a key you paste is tested before it is saved. The default bundled model is Groq `openai/gpt-oss-120b`. If a model such as Ollama or LM Studio is running on your PC, choose **Refresh free models** and it is found without a key.
 
 * Windows: `%APPDATA%\StudyCoach`
 * Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/study-coach`
 * macOS: `$HOME/Library/Application Support/StudyCoach`
 
-An explicit `--data-dir` overrides the location. Notes, history, settings, and keys remain in this folder when program files are removed. Back it up privately if needed; do not upload it to GitHub.
+An explicit `--data-dir` overrides the location. Notes, history, settings, and keys remain in this folder when program files are removed. Back it up privately if needed; do not upload it to GitHub. Besides your notes, history, settings and keys, the folder holds `router.json` (how Study Coach ranks and rests models), `usage.json` (the meters) and `conversations.json` (voice transcripts, words only, never audio). Each file has a size limit, and a damaged one stops start-up with a message that names it instead of being replaced; move it out of the folder to start fresh.
 
-Create your own key at [Groq Console](https://console.groq.com/keys) or the [NVIDIA model page](https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b). Free access depends on account eligibility and quotas. It is not unlimited and requires an internet connection. No paid fallback is enabled. Provider requests include the question and the notes supplied to the model.
+Create your own key from the page the **Add a free model** form links to, or see [PROVIDERS.md](PROVIDERS.md) for each service's allowance, whether it needs a card, and what it does with your text. Free access depends on account eligibility and quotas. It is not unlimited and cloud models need an internet connection. Study Coach switches models automatically only among the connections you saved and models running on your PC. It never uses a service you did not connect. Provider requests include the question and the notes supplied to the model.
 
 ## Linux and macOS
 
