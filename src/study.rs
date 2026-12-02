@@ -179,6 +179,40 @@ impl Quiz {
         Ok(())
     }
 
+    /// A fresh round made of the questions that were answered wrongly or revealed, in their
+    /// original order and with nothing graded yet. Questions are not asked again unless missed.
+    pub fn retry_missed(&self, id: String, question_ids: &[String]) -> Result<Self, String> {
+        let mut indexes = Vec::new();
+        for question_id in question_ids {
+            let index = self.index(question_id)?;
+            let missed = self.questions[index]
+                .result
+                .as_ref()
+                .is_some_and(|result| result["status"] == "incorrect");
+            if !missed || indexes.contains(&index) {
+                return Err("Only questions you missed can be tried again.".into());
+            }
+            indexes.push(index);
+        }
+        if indexes.is_empty() {
+            return Err("Choose at least one missed question to try again.".into());
+        }
+        indexes.sort_unstable();
+        Ok(Self {
+            id,
+            topic: self.topic.clone(),
+            profile: self.profile.clone(),
+            sources: self.sources.clone(),
+            questions: indexes
+                .into_iter()
+                .map(|index| Question {
+                    result: None,
+                    ..self.questions[index].clone()
+                })
+                .collect(),
+        })
+    }
+
     pub fn is_choice(&self, question_id: &str) -> Result<bool, String> {
         Ok(self.questions[self.index(question_id)?].kind == "multiple-choice")
     }
@@ -365,6 +399,27 @@ mod tests {
         assert_eq!(revealed["status"], "incorrect");
         assert_eq!(revealed["solution"], "One function in isolation.");
         assert_eq!(quiz.grade("q1", "correct", "Correct.").unwrap(), revealed);
+    }
+    #[test]
+    fn retry_holds_only_missed_questions_with_nothing_graded() {
+        let items = json!([
+            {"question":"What does a unit test check?","solution":"One function in isolation.","accepted_answers":["One function in isolation"]},
+            {"question":"What does an integration test check?","solution":"How components work together.","accepted_answers":["How components work together"]}
+        ]);
+        let mut quiz = Quiz::from_output("quiz-1".into(), "testing".into(), "demo".into(), json!({"sources":[]}), &json!({"status":"answer","answer":json!({"questions":items}).to_string(),"citations":[]}), 2).unwrap();
+        quiz.grade("q1", "correct", "Correct.").unwrap();
+        quiz.reveal("q2").unwrap();
+        assert!(quiz.retry_missed("next".into(), &["q1".into()]).is_err());
+        assert!(quiz.retry_missed("next".into(), &[]).is_err());
+        let retry = quiz.retry_missed("next".into(), &["q2".into()]).unwrap();
+        assert_eq!(retry.public()["questions"].as_array().unwrap().len(), 1);
+        assert_eq!(retry.public()["questions"][0]["id"], "q1");
+        assert_eq!(
+            retry.public()["questions"][0]["question"],
+            "What does an integration test check?"
+        );
+        assert!(retry.prior("q1").unwrap().is_none());
+        assert!(retry.exact("q1", "how components work together").unwrap());
     }
     #[test]
     fn incomplete_quiz_definition_only_regression_is_rejected() {

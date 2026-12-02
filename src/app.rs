@@ -24,6 +24,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_HEADER: usize = 8192;
@@ -461,6 +462,23 @@ fn load_engine_text(directory: &Path, name: &str) -> Result<Option<String>, Stri
         })
 }
 
+/// The bundled example notes a learner may add with one click. Compared by title and text, so
+/// workspaces that were seeded with them before they became a choice can remove them too.
+fn sample_notes() -> &'static [Value] {
+    static SAMPLES: OnceLock<Vec<Value>> = OnceLock::new();
+    SAMPLES.get_or_init(|| {
+        let notes: Value = serde_json::from_str(include_str!("../data/notes.json"))
+            .expect("the bundled notes are valid JSON");
+        notes["sources"].as_array().cloned().unwrap_or_default()
+    })
+}
+
+fn is_sample(source: &Value) -> bool {
+    sample_notes()
+        .iter()
+        .any(|sample| sample["title"] == source["title"] && sample["text"] == source["text"])
+}
+
 fn validate_sources(notes: &Value) -> Result<(), String> {
     let sources = notes["sources"]
         .as_array()
@@ -529,9 +547,7 @@ impl App {
             serde_json::from_str(&load_text(&sources_path, (MAX_CORPUS * 8) as u64)?)
                 .map_err(|_| "Saved sources are invalid JSON.")?
         } else {
-            let mut notes: Value = serde_json::from_str(include_str!("../data/notes.json"))
-                .map_err(|_| "Bundled notes are invalid.")?;
-            notes["next_source_id"] = json!(1);
+            let notes = json!({"title":"My notes","sources":[],"next_source_id":1});
             atomic_write(&directory, "sources.json", notes.to_string().as_bytes())?;
             notes
         };
@@ -625,8 +641,27 @@ impl App {
         })
     }
 
+    /// The saved sources as the page sees them: each one says whether it is a bundled example.
+    fn sources_view(&self) -> Value {
+        Value::Array(
+            self.sources["sources"]
+                .as_array()
+                .map(|sources| {
+                    sources
+                        .iter()
+                        .map(|source| {
+                            let mut source = source.clone();
+                            source["sample"] = json!(is_sample(&source));
+                            source
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
     fn state(&self) -> Value {
-        json!({"sources":self.sources["sources"],"profiles":self.profiles,
+        json!({"sources":self.sources_view(),"profiles":self.profiles,
             "selected_profile":self.selected_profile,"keys":{"groq":!self.keys.groq.is_empty(),
             "nvidia":!self.keys.nvidia.is_empty()},"data_dir":self.directory.to_string_lossy(),
             "version":env!("CARGO_PKG_VERSION"),"csrf_token":self.token,"approach":self.approach,
@@ -697,12 +732,14 @@ impl App {
                     "/api/chat-profiles",
                     "/api/chat",
                     "/api/sources",
+                    "/api/sources/sample",
                     "/api/answer",
                     "/api/shutdown",
                     "/api/connections",
                     "/api/quiz",
                     "/api/quiz/grade",
                     "/api/quiz/solution",
+                    "/api/quiz/retry",
                     "/api/import",
                     "/api/sources/import",
                     "/api/materials",
@@ -732,10 +769,12 @@ impl App {
                     "/api/chat-profiles" => self.save_chat_profiles(&body),
                     "/api/chat" => self.tutor_chat(&body),
                     "/api/sources" => self.add_source(&body),
+                    "/api/sources/sample" => self.add_sample_sources(),
                     "/api/connections" => self.add_connection(&body),
                     "/api/quiz" => self.create_quiz(&body),
                     "/api/quiz/grade" => self.grade_quiz(&body, false),
                     "/api/quiz/solution" => self.grade_quiz(&body, true),
+                    "/api/quiz/retry" => self.retry_quiz(&body),
                     "/api/import" => self.import_document(&body),
                     "/api/sources/import" => self.import_sources(&body),
                     "/api/materials" => self.create_material(&body),
@@ -767,6 +806,10 @@ impl App {
                     Err((status, message)) => Response::error(status, &message),
                 }
             }
+            ("DELETE", "/api/sources/sample") => match self.remove_sample_sources() {
+                Ok(value) => Response::json(200, value),
+                Err((status, message)) => Response::error(status, &message),
+            },
             ("DELETE", path) if path.starts_with("/api/sources/") => {
                 match self.delete_source(&path["/api/sources/".len()..]) {
                     Ok(value) => Response::json(200, value),
@@ -1079,7 +1122,49 @@ impl App {
         atomic_write(&self.directory, "sources.json", next.to_string().as_bytes())
             .map_err(|error| (500, error))?;
         self.sources = next;
-        Ok(json!({"source":source,"sources":self.sources["sources"]}))
+        let mut shown = source;
+        shown["sample"] = json!(is_sample(&shown));
+        Ok(json!({"source":shown,"sources":self.sources_view()}))
+    }
+
+    /// Adds the bundled example notes that are not saved yet, so a learner can try the app
+    /// before writing their own.
+    fn add_sample_sources(&mut self) -> Result<Value, (u16, String)> {
+        let mut next = self.sources.clone();
+        let mut number = next["next_source_id"].as_u64().unwrap_or(1);
+        for sample in sample_notes() {
+            let saved = next["sources"].as_array().unwrap().iter().any(|source| {
+                source["title"] == sample["title"] && source["text"] == sample["text"]
+            });
+            if saved {
+                continue;
+            }
+            next["sources"].as_array_mut().unwrap().push(
+                json!({"id":format!("U{number}"),"title":sample["title"],"text":sample["text"]}),
+            );
+            number = number
+                .checked_add(1)
+                .ok_or((400, "Source ID limit reached.".into()))?;
+        }
+        next["next_source_id"] = json!(number);
+        validate_sources(&next).map_err(|error| (400, error))?;
+        atomic_write(&self.directory, "sources.json", next.to_string().as_bytes())
+            .map_err(|error| (500, error))?;
+        self.sources = next;
+        Ok(json!({"sources":self.sources_view()}))
+    }
+
+    /// Removes every bundled example note and leaves the learner's own notes alone.
+    fn remove_sample_sources(&mut self) -> Result<Value, (u16, String)> {
+        let mut next = self.sources.clone();
+        next["sources"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|source| !is_sample(source));
+        atomic_write(&self.directory, "sources.json", next.to_string().as_bytes())
+            .map_err(|error| (500, error))?;
+        self.sources = next;
+        Ok(json!({"sources":self.sources_view()}))
     }
 
     fn delete_source(&mut self, id: &str) -> Result<Value, (u16, String)> {
@@ -1093,7 +1178,7 @@ impl App {
         atomic_write(&self.directory, "sources.json", next.to_string().as_bytes())
             .map_err(|error| (500, error))?;
         self.sources = next;
-        Ok(json!({"sources":self.sources["sources"]}))
+        Ok(json!({"sources":self.sources_view()}))
     }
 
     fn answer(&mut self, body: &Value) -> Result<Value, (u16, String)> {
@@ -1447,6 +1532,35 @@ impl App {
             .collect::<Vec<_>>());
         self.quiz = Some(quiz);
         Ok(result)
+    }
+
+    /// Starts a new round that holds only the questions the learner missed. No model is asked:
+    /// the questions and their sources are the ones already made.
+    fn retry_quiz(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+        let quiz = self
+            .quiz
+            .as_ref()
+            .filter(|quiz| body["quiz_id"] == quiz.id)
+            .ok_or((
+                404,
+                "That quiz is no longer active. Start a new quiz.".into(),
+            ))?;
+        let question_ids = body["question_ids"]
+            .as_array()
+            .filter(|ids| ids.len() <= 30)
+            .and_then(|ids| {
+                ids.iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or((400, "Choose the missed questions to try again.".into()))?;
+        let id = random_token().map_err(|error| (500, error))?;
+        let next = quiz
+            .retry_missed(id, &question_ids)
+            .map_err(|error| (400, error))?;
+        let public = next.public();
+        self.quiz = Some(next);
+        Ok(public)
     }
 
     fn grade_quiz(&mut self, body: &Value, reveal: bool) -> Result<Value, (u16, String)> {
@@ -2459,6 +2573,73 @@ mod tests {
             .add_source(&json!({"title":"Key","text":app.keys.groq}))
             .is_err());
         assert_eq!(app.delete_source("doesnotexist").unwrap_err().0, 404);
+        fs::remove_dir_all(&app.directory).unwrap();
+    }
+
+    #[test]
+    fn a_new_workspace_starts_empty_and_sample_notes_are_a_choice() {
+        let directory = storage_app().directory.clone();
+        let mut app = App::load(
+            directory.clone(),
+            "127.0.0.1:4000".into(),
+            "grounded".into(),
+            "full".into(),
+        )
+        .unwrap();
+        assert!(app.state()["sources"].as_array().unwrap().is_empty());
+        let own = app
+            .add_source(&json!({"title":"My heart notes","text":"The aortic valve keeps blood moving one way."}))
+            .unwrap();
+        assert_eq!(own["sources"][0]["sample"], false);
+        let added = app.add_sample_sources().unwrap();
+        let sources = added["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1 + sample_notes().len());
+        assert_eq!(
+            sources
+                .iter()
+                .filter(|source| source["sample"] == true)
+                .count(),
+            sample_notes().len()
+        );
+        assert_eq!(
+            app.add_sample_sources().unwrap()["sources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            sources.len()
+        );
+        let removed = app.remove_sample_sources().unwrap();
+        assert_eq!(removed["sources"].as_array().unwrap().len(), 1);
+        assert_eq!(removed["sources"][0]["title"], "My heart notes");
+        drop(app);
+        let reopened = App::load(
+            directory.clone(),
+            "127.0.0.1:4000".into(),
+            "grounded".into(),
+            "full".into(),
+        )
+        .unwrap();
+        assert_eq!(reopened.state()["sources"].as_array().unwrap().len(), 1);
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_seeded_with_the_old_notes_keeps_them_and_can_remove_them() {
+        let mut app = storage_app();
+        app.sources = json!({"sources":sample_notes(),"next_source_id":1});
+        assert_eq!(
+            app.state()["sources"].as_array().unwrap().len(),
+            sample_notes().len()
+        );
+        assert!(app.state()["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|source| source["sample"] == true));
+        assert!(app.remove_sample_sources().unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         fs::remove_dir_all(&app.directory).unwrap();
     }
 
