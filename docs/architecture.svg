@@ -1,50 +1,162 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 880" role="img" aria-labelledby="arch-title arch-desc"><title id="arch-title">Study Coach architecture</title><desc id="arch-desc">Session-protected local API, bounded imports, private study state, explicit model transport, output checks, and document exports.</desc><defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#52665f" stroke-width="1.5"/></marker></defs><rect width="1600" height="880" fill="#f6f8f5"/><g font-family="Segoe UI,Arial,sans-serif" fill="#183a30"><text x="48" y="56" font-size="32" font-weight="650">Study Coach</text><text x="48" y="92" font-size="20" fill="#52665f">Local study workspace</text><rect x="24" y="168" width="1160" height="608" rx="8" fill="none" stroke="#9cad9f" stroke-dasharray="8 6"/>
-<path d="M580 144V224" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
-<path d="M320 304H420" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M740 280H840" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1160 280H1240" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
-<path d="M580 384V528" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
-<path d="M1000 384V528" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M840 616H780V344H740" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1160 616H1240" fill="none" stroke="#52665f" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="420" y="32" width="320" height="112" rx="8" fill="#ffffff" stroke="#aebdb2" stroke-width="1"/>
-<text x="444" y="72" font-size="24" font-weight="600">Browser workspace</text>
-<text x="444" y="108" font-size="18" fill="#52665f">Notes / tests / library / review</text>
-<rect x="48" y="224" width="272" height="160" rx="8" fill="#ffffff" stroke="#aebdb2" stroke-width="1"/>
-<text x="72" y="264" font-size="24" font-weight="600">Bounded import</text>
-<text x="72" y="300" font-size="18" fill="#52665f">Office, text and captions</text>
-<text x="72" y="332" font-size="18" fill="#52665f">Windows PDF / image OCR</text>
-<text x="72" y="364" font-size="16" fill="#52665f">Editable preview</text>
-<rect x="420" y="224" width="320" height="160" rx="8" fill="#e1eee7" stroke="#38745c" stroke-width="2"/>
-<text x="444" y="264" font-size="24" font-weight="600">Local API</text>
-<text x="444" y="300" font-size="18" fill="#52665f">Loopback / Host / Origin / token</text>
-<text x="444" y="332" font-size="18" fill="#52665f">Validation and state ownership</text>
-<text x="444" y="364" font-size="16" fill="#52665f">Embedded browser assets</text>
-<rect x="840" y="224" width="320" height="160" rx="8" fill="#ffffff" stroke="#aebdb2" stroke-width="1"/>
-<text x="864" y="264" font-size="24" font-weight="600">Study engine</text>
-<text x="864" y="300" font-size="18" fill="#52665f">Private quiz solutions / grading</text>
-<text x="864" y="332" font-size="18" fill="#52665f">Notes, cards and memory aids</text>
-<text x="864" y="364" font-size="16" fill="#52665f">Shared bounded transport</text>
-<rect x="1240" y="224" width="312" height="160" rx="8" fill="#f0f2ee" stroke="#aebdb2" stroke-width="1" stroke-dasharray="5 4"/>
-<text x="1264" y="264" font-size="24" font-weight="600">Chosen model</text>
-<text x="1264" y="300" font-size="18" fill="#52665f">HTTPS cloud provider</text>
-<text x="1264" y="332" font-size="18" fill="#52665f">or loopback local service</text>
-<text x="1264" y="364" font-size="16" fill="#52665f">No automatic fallback</text>
-<rect x="420" y="528" width="320" height="176" rx="8" fill="#eef2ec" stroke="#aebdb2" stroke-width="1"/>
-<text x="444" y="568" font-size="24" font-weight="600">Local storage</text>
-<text x="444" y="604" font-size="18" fill="#52665f">Sources, history and materials</text>
-<text x="444" y="636" font-size="18" fill="#52665f">Progress, settings, connections</text>
-<text x="444" y="668" font-size="16" fill="#52665f">Process lock; no key readback</text>
-<rect x="840" y="528" width="320" height="176" rx="8" fill="#e1eee7" stroke="#38745c" stroke-width="2"/>
-<text x="864" y="568" font-size="24" font-weight="600">Output guard</text>
-<text x="864" y="604" font-size="18" fill="#52665f">Complete schemas and quizzes</text>
-<text x="864" y="636" font-size="18" fill="#52665f">Credential / quotation checks</text>
-<text x="864" y="668" font-size="16" fill="#52665f">Errors leave answers ungraded</text>
-<rect x="1240" y="528" width="312" height="176" rx="8" fill="#ffffff" stroke="#aebdb2" stroke-width="1"/>
-<text x="1264" y="568" font-size="24" font-weight="600">Document output</text>
-<text x="1264" y="604" font-size="18" fill="#52665f">Editable Word with diagrams</text>
-<text x="1264" y="636" font-size="18" fill="#52665f">Browser PDF / OneNote copy</text>
-<text x="1264" y="668" font-size="16" fill="#52665f">Source text remains editable</text>
-<text x="48" y="756" font-size="18" fill="#52665f">LOCAL USER BOUNDARY / Private credentials and quiz solutions stay in the service</text>
-<text x="48" y="824" font-size="18" fill="#52665f">Dashed boundary: local data. Dashed model box: explicitly configured inference service.</text>
-<text x="48" y="852" font-size="16" fill="#52665f">Quotation checks verify source text; they do not guarantee explanation or grading quality.</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" class="sca" viewBox="0 0 1360 872" role="img" aria-labelledby="sca-title sca-desc">
+  <title id="sca-title">Study Coach 0.3 architecture</title>
+  <desc id="sca-desc">A browser workspace on this PC talks to a local Rust service. Inside the service, the study engine sends every request to the Conductor, which picks the best ready model with help from the meters. Models are free cloud tiers reached over HTTPS and models running on this PC. The voice desk issues a short-lived pass so the browser can exchange live audio directly with a voice service. Everything persistent stays in local files.</desc>
+  <style>
+    .sca { --page:#f6f8f5; --panel:#ffffff; --group:#eef2ed; --store:#e6ebe5; --ext:#f0f2ef; --ink:#17251f; --muted:#55665e; --rule:#b4c0b8; --accent:#1f7a5c; --accent-tint:#e0f0e8; --link:#2457a6; }
+    @media (prefers-color-scheme: dark) {
+      .sca { --page:#0f1714; --panel:#17221d; --group:#131c18; --store:#1c2823; --ext:#121a17; --ink:#e8f0ea; --muted:#9fb1a8; --rule:#3d4c45; --accent:#5ec9a2; --accent-tint:#163428; --link:#8fb4f0; }
+    }
+    .sca text { font-family: -apple-system, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .sca .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+    .sca-page { fill: var(--page); }
+    .sca-h1 { font-size: 28px; font-weight: 650; }
+    .sca-sub { font-size: 15px; fill: var(--muted) !important; }
+    .sca-t { font-size: 17px; font-weight: 600; }
+    .sca-b { font-size: 13.5px; }
+    .sca-m { font-size: 13px; fill: var(--muted) !important; }
+    .sca-s { font-size: 11.5px; letter-spacing: .08em; fill: var(--muted) !important; }
+    .sca-n { font-size: 12.5px; fill: var(--muted) !important; }
+    .sca-lab { font-size: 12.5px; }
+    .sca-lablink { font-size: 12.5px; fill: var(--link) !important; }
+    .sca-box { fill: var(--panel); stroke: var(--rule); stroke-width: 1; }
+    .sca-input { fill: var(--panel); stroke: var(--ink); stroke-width: 1.25; }
+    .sca-focal { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 2; }
+    .sca-store { fill: var(--store); stroke: var(--rule); stroke-width: 1; }
+    .sca-ext { fill: var(--ext); stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 4; }
+    .sca-group { fill: var(--group); stroke: var(--rule); stroke-width: 1; }
+    .sca-bound { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 8 6; }
+    .sca-rule { stroke: var(--rule); stroke-width: 1; }
+    .sca-line { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+    .sca-link { fill: none; stroke: var(--link); stroke-width: 1.5; }
+    .sca-head { fill: var(--ink); }
+    .sca-headlink { fill: var(--link); }
+  </style>
+  <defs>
+    <marker id="sca-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="sca-head" d="M0 0L10 5L0 10z"/></marker>
+    <marker id="sca-al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="sca-headlink" d="M0 0L10 5L0 10z"/></marker>
+  </defs>
+
+  <rect class="sca-page" width="1360" height="872"/>
+  <text class="sca-h1" x="48" y="60">Study Coach 0.3 architecture</text>
+  <text class="sca-sub" x="48" y="88">One local service picks the best available model for every request, meters each free allowance, and keeps your notes on this PC.</text>
+
+  <!-- boundaries -->
+  <rect class="sca-bound" x="24" y="112" width="1024" height="640" rx="8"/>
+  <text class="sca-s" x="44" y="140">THIS PC</text>
+  <rect class="sca-group" x="368" y="152" width="432" height="544" rx="8"/>
+  <text class="sca-s" x="392" y="181">LOCAL SERVICE (RUST)</text>
+  <text class="sca-s" x="776" y="181" text-anchor="end" style="letter-spacing:0">loopback only · session token · strict CSP</text>
+
+  <!-- connectors, drawn before the nodes -->
+  <path class="sca-line" d="M272 396H368" marker-start="url(#sca-a)" marker-end="url(#sca-a)"/>
+  <path class="sca-line" d="M584 304V328" marker-end="url(#sca-a)"/>
+  <path class="sca-link" d="M776 344H1112" marker-end="url(#sca-al)"/>
+  <path class="sca-line" d="M776 424H848" marker-end="url(#sca-a)"/>
+  <path class="sca-line" d="M482 440V472" marker-start="url(#sca-a)" marker-end="url(#sca-a)"/>
+  <path class="sca-link" d="M776 520H1112" marker-end="url(#sca-al)"/>
+  <path class="sca-link" d="M160 608V714a8 8 0 0 0 8 8H1128a8 8 0 0 0 8-8V568" marker-start="url(#sca-al)" marker-end="url(#sca-al)"/>
+
+  <!-- connector labels on masks -->
+  <rect class="sca-page" x="890" y="334" width="108" height="20"/>
+  <text class="sca-lablink" x="944" y="348.5" text-anchor="middle">HTTPS via curl</text>
+  <rect class="sca-page" x="902" y="510" width="84" height="20"/>
+  <text class="sca-lablink" x="944" y="524.5" text-anchor="middle">voice pass</text>
+  <rect class="sca-page" x="608" y="712" width="80" height="20"/>
+  <text class="sca-lablink" x="648" y="726.5" text-anchor="middle">live audio</text>
+
+  <!-- workspace -->
+  <rect class="sca-input" x="48" y="184" width="224" height="424" rx="6"/>
+  <text class="sca-t" x="68" y="216">Workspace</text>
+  <text class="sca-m" x="68" y="238">Browser on <tspan class="mono">127.0.0.1</tspan></text>
+  <line class="sca-rule" x1="68" y1="256" x2="252" y2="256"/>
+  <text class="sca-b" x="68" y="284">Home and first-run tour</text>
+  <text class="sca-b" x="68" y="312">Tutor chat</text>
+  <text class="sca-b" x="68" y="340">Voice room</text>
+  <text class="sca-b" x="68" y="368">Practice tests</text>
+  <text class="sca-b" x="68" y="396">Study materials</text>
+  <text class="sca-b" x="68" y="424">Notes library</text>
+  <text class="sca-b" x="68" y="452">Models and meters</text>
+  <line class="sca-rule" x1="68" y1="476" x2="252" y2="476"/>
+  <text class="sca-n" x="68" y="504">Fluid layout, light and dark,</text>
+  <text class="sca-n" x="68" y="522">real-time 3D at native pixels,</text>
+  <text class="sca-n" x="68" y="540">sharp from phone to beyond 4K</text>
+
+  <!-- study engine -->
+  <rect class="sca-box" x="392" y="200" width="384" height="104" rx="6"/>
+  <text class="sca-t" x="412" y="230">Study engine</text>
+  <text class="sca-b" x="412" y="252">Answers, tests, grading, materials and tutor turns,</text>
+  <text class="sca-b" x="412" y="270">built only from your notes</text>
+  <text class="sca-m" x="412" y="288">Output guard: exact quotes, full schemas, no keys</text>
+
+  <!-- conductor (focal) -->
+  <rect class="sca-focal" x="392" y="328" width="384" height="112" rx="6"/>
+  <text class="sca-t" x="412" y="358">Conductor</text>
+  <text class="sca-m" x="506" y="358">dynamic model router</text>
+  <text class="sca-b" x="412" y="382">Scores every ready model for each request:</text>
+  <text class="sca-b" x="412" y="400">measured quality first, fits the context, quota left.</text>
+  <text class="sca-b" x="412" y="418">Paces calls, checks results, falls back on its own</text>
+
+  <!-- meters (focal) -->
+  <rect class="sca-focal" x="392" y="472" width="180" height="112" rx="6"/>
+  <text class="sca-t" x="408" y="500">Meters</text>
+  <text class="sca-b" x="408" y="522">Requests, tokens and</text>
+  <text class="sca-b" x="408" y="539">context for each model.</text>
+  <text class="sca-b" x="408" y="556">Warns before empty,</text>
+  <text class="sca-b" x="408" y="573">one-click refresh</text>
+
+  <!-- voice desk -->
+  <rect class="sca-box" x="596" y="472" width="180" height="112" rx="6"/>
+  <text class="sca-t" x="612" y="500">Voice desk</text>
+  <text class="sca-b" x="612" y="522">Issues a short-lived</text>
+  <text class="sca-b" x="612" y="539">pass for live voice,</text>
+  <text class="sca-b" x="612" y="556">keeps the transcript</text>
+
+  <!-- local store -->
+  <rect class="sca-store" x="392" y="608" width="384" height="64" rx="6"/>
+  <line class="sca-rule" x1="392" y1="614" x2="776" y2="614"/>
+  <text class="sca-t" x="412" y="637">Local files</text>
+  <text class="sca-m" x="412" y="658">Notes, history, progress, usage, model stats, connections</text>
+
+  <!-- models on this PC -->
+  <rect class="sca-box" x="848" y="368" width="176" height="112" rx="6"/>
+  <text class="sca-t" x="864" y="396">Models on this PC</text>
+  <text class="sca-b" x="864" y="418">Ollama, LM Studio,</text>
+  <text class="sca-b" x="864" y="435">llama.cpp, the browser's</text>
+  <text class="sca-b" x="864" y="452">built-in AI.</text>
+  <text class="sca-m" x="864" y="469">Found automatically</text>
+
+  <!-- free cloud tiers -->
+  <rect class="sca-ext" x="1112" y="280" width="224" height="112" rx="6"/>
+  <text class="sca-t" x="1128" y="308">Free cloud tiers</text>
+  <text class="sca-b" x="1128" y="330">Groq, Google Gemini,</text>
+  <text class="sca-b" x="1128" y="347">OpenRouter, NVIDIA and any</text>
+  <text class="sca-b" x="1128" y="364">OpenAI-compatible service</text>
+  <text class="sca-m" x="1128" y="381">Only the ones you connected</text>
+  <text class="sca-n" x="1112" y="416">Switches on its own, but only among</text>
+  <text class="sca-n" x="1112" y="433">your saved connections and this PC.</text>
+
+  <!-- live voice service -->
+  <rect class="sca-ext" x="1112" y="464" width="224" height="104" rx="6"/>
+  <text class="sca-t" x="1128" y="492">Live voice service</text>
+  <text class="sca-b" x="1128" y="514">Gemini Live (free tier)</text>
+  <text class="sca-b" x="1128" y="531">or OpenAI Realtime.</text>
+  <text class="sca-m" x="1128" y="548">Speech in, speech out</text>
+  <text class="sca-n" x="1156" y="594">Audio flows straight between</text>
+  <text class="sca-n" x="1156" y="611">the browser and the voice</text>
+  <text class="sca-n" x="1156" y="628">service. Your key stays in</text>
+  <text class="sca-n" x="1156" y="645">the Rust service.</text>
+
+  <!-- legend strip -->
+  <line class="sca-rule" x1="24" y1="776" x2="1336" y2="776"/>
+  <path class="sca-line" d="M48 808H88" marker-end="url(#sca-a)"/>
+  <text class="sca-lab" x="100" y="812.5">Stays on this PC</text>
+  <path class="sca-link" d="M260 808H300" marker-end="url(#sca-al)"/>
+  <text class="sca-lab" x="312" y="812.5">Leaves this PC over HTTPS</text>
+  <rect class="sca-focal" x="540" y="799" width="26" height="18" rx="4"/>
+  <text class="sca-lab" x="578" y="812.5">Decides and measures (new in 0.3)</text>
+  <rect class="sca-ext" x="844" y="799" width="26" height="18" rx="4"/>
+  <text class="sca-lab" x="882" y="812.5">Outside this PC</text>
+  <rect class="sca-store" x="1040" y="799" width="26" height="18" rx="4"/>
+  <text class="sca-lab" x="1078" y="812.5">Saved on disk</text>
+  <text class="sca-n" x="48" y="846">Not drawn: file importers (Office, PDF, screenshots, captions) and Word, PDF and OneNote export, unchanged from 0.2.</text>
+</svg>
