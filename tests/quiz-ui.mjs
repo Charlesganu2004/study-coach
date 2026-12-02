@@ -113,7 +113,7 @@ try {
   };
   await page.goto(url);
   await page.getByText('Groq key ready', { exact: true }).waitFor();
-  assert.equal(await page.title(), 'Study Coach');
+  assert.equal(await page.title(), 'Home | Study Coach');
   await capture('desktop-workspace.png');
   await page.locator('#question').fill('Quiz me on unit tests');
   await page.locator('#ask-button').click();
