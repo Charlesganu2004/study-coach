@@ -37,6 +37,10 @@
     let mode = 'hands-free';
     let streaming = false;
     let ending = false;
+    // Set when the room is left or stopped while a session is still being opened, so that the
+    // opening gives up instead of turning the microphone on afterwards.
+    let cancelled = false;
+    let abortConnect = null;
     let goAway = false;
     // After the learner stops the tutor, the rest of that reply is thrown away as it arrives.
     let skipping = false;
@@ -153,15 +157,22 @@
       }
     }
 
+    function stillWanted() {
+      if (cancelled) throw new Error('Live voice was stopped before it was ready.');
+    }
+
     async function openMicrophone() {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch (error) {
         throw new Error(microphoneProblem(error));
       }
+      stillWanted();
       context = new AudioContext({ latencyHint: 'interactive' });
       await context.audioWorklet.addModule('/voice-worklet.js');
+      stillWanted();
       await context.resume();
+      stillWanted();
       output = context.createGain();
       output.connect(context.destination);
       const source = context.createMediaStreamSource(stream);
@@ -178,6 +189,7 @@
       return new Promise((resolve, reject) => {
         const timer = window.setTimeout(() => reject(new Error('Live voice did not answer in time. Check your internet connection, then try again.')), CONNECT_SECONDS * 1000);
         const failed = text => { window.clearTimeout(timer); reject(new Error(text)); };
+        abortConnect = () => failed('Live voice was stopped before it was ready.');
         socket = new WebSocket(`${session.url}?access_token=${encodeURIComponent(session.token)}`);
         socket.onopen = () => send(session.setup);
         socket.onerror = () => failed('Live voice could not connect. Check your internet connection, then try again.');
@@ -220,6 +232,7 @@
       async start(wanted) {
         mode = wanted;
         ending = false;
+        cancelled = false;
         goAway = false;
         skipping = false;
         totals = { input: 0, output: 0 };
@@ -230,8 +243,11 @@
           const request = { engine: 'gemini-live', mode };
           const ids = ui.notes();
           if (ids) request.source_ids = ids;
+          stillWanted();
           session = await ui.api('/api/voice/session', request);
-          await connect();
+          stillWanted();
+          try { await connect(); } finally { abortConnect = null; }
+          stillWanted();
         } catch (error) {
           ending = true;
           release();
@@ -249,6 +265,8 @@
 
       async stop() {
         ending = true;
+        cancelled = true;
+        if (abortConnect) abortConnect();
         if (streaming && open()) send({ realtimeInput: { audioStreamEnd: true } });
         flushTurn();
         release();

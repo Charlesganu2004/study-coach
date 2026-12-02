@@ -8,7 +8,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, startDemoHarness } from './demo-provider.mjs';
 import { replySound, startFakeLive, waitFor } from './fake-live-socket.mjs';
-import { FAKE_KEY, GEMINI_ADDRESS, instrumentSound, launchOptions, overflowing, readConversations, stateWord, stubSpeech, voiceFrame, waitForState } from './voice-support.mjs';
+import { FAKE_KEY, GEMINI_ADDRESS, holdMicrophone, instrumentSound, launchOptions, liveTracks, overflowing, readConversations, releaseMicrophone, stateWord, stubSpeech, trackMicrophone, voiceFrame, waitForState } from './voice-support.mjs';
 
 const harness = await startDemoHarness({ evidence: process.env.STUDY_COACH_UI_EVIDENCE });
 const evidence = harness.evidence;
@@ -28,6 +28,8 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['microphone'] });
   await context.addInitScript(instrumentSound);
   await context.addInitScript(stubSpeech, { recognition: true });
+  await context.addInitScript(trackMicrophone);
+  let sessionGate = null;
   const sessionRequests = [];
   const setupFor = (mode, instruction) => ({ setup: {
     model: 'models/gemini-3.8-live',
@@ -41,6 +43,7 @@ try {
   await context.route('**/api/voice/session', async route => {
     const request = JSON.parse(route.request().postData());
     sessionRequests.push(request);
+    if (sessionGate) await sessionGate;
     await route.fulfill({ json: {
       engine: 'gemini-live', mode: request.mode, model: 'gemini-3.8-live', url: live.address, token: live.token,
       expires_at: Math.floor(Date.now() / 1000) + 1200, session_seconds: 900,
@@ -74,13 +77,25 @@ try {
   assert.equal(await page.locator('#page-label').innerText(), 'Voice room');
   check('Voice room opens in a frame with the microphone allowed and names Gemini Live');
 
-  // With the real policy the stand-in socket is blocked, and the page falls back in plain words.
+  // With the real policy the stand-in socket is blocked. The page says why and offers the relay,
+  // but never starts it, and never listens, until the learner chooses it.
   await frame.locator('#hands-free').click();
-  await frame.locator('#notice').filter({ hasText: /Live voice could not start/ }).waitFor();
-  assert.match(await frame.locator('#notice-text').innerText(), /relay is being used instead/);
+  await frame.locator('#notice').filter({ hasText: /Live voice could not/ }).waitFor();
+  const offer = await frame.locator('#notice-text').innerText();
+  assert.match(offer, /talk through the relay instead/);
+  assert.match(offer, /speech service/, 'the offer says what the relay sends away');
+  assert.equal(await frame.locator('#notice-action').innerText(), 'Use the relay instead');
   assert.equal(live.sessions.length, 0);
+  assert.match(await frame.locator('#engine-name').innerText(), /^Gemini Live/);
+  await frame.waitForTimeout(400);
+  assert.equal(await frame.evaluate(() => window.__speech.recognitions.length), 0, 'the browser speech service was not started');
+  assert.equal(await liveTracks(frame), 0, 'the microphone was closed again');
+  assert.equal(await frame.locator('#hands-free').getAttribute('aria-pressed'), 'false');
+  await frame.locator('#notice-action').click();
+  await waitForState(frame, 'Listening');
   assert.match(await frame.locator('#engine-name').innerText(), /^Relay/);
-  check('the real policy blocks other sockets and the page falls back to the relay');
+  assert.equal(await frame.evaluate(() => window.__speech.recognitions.at(-1).started), true);
+  check('the real policy blocks other sockets; the relay is offered with what it sends away and starts only when chosen');
 
   // Now let the voice document reach the stand-in socket.
   await context.route(`${harness.url}voice`, async route => {
@@ -272,6 +287,52 @@ try {
   await page.locator('.nav-item[data-page="notes"]').click();
   await waitFor(() => last.closed, 'the socket to close after leaving');
   check('leaving the page closes the live connection');
+
+  // Leaving while the browser is still asking for the microphone must not turn it on afterwards.
+  await page.goto(`${harness.url}#voice`);
+  await page.reload();
+  frame = await voiceFrame(page);
+  current.frame = frame;
+  await frame.locator('#engine-name').filter({ hasText: 'Gemini Live' }).waitFor();
+  const sessionsBefore = live.sessions.length;
+  const requestsBefore = sessionRequests.length;
+  await holdMicrophone(frame);
+  await frame.locator('#hands-free').click();
+  await waitForState(frame, 'Connecting');
+  await page.locator('.nav-item[data-page="notes"]').click();
+  await frame.waitForTimeout(300);
+  await releaseMicrophone(frame);
+  await waitFor(async () => (await frame.evaluate(() => window.__mic.streams.length)) === 1, 'the late microphone');
+  await frame.waitForTimeout(800);
+  assert.equal(await liveTracks(frame), 0, 'the late microphone was closed');
+  assert.equal(sessionRequests.length, requestsBefore, 'no session was asked for after the room was left');
+  assert.equal(live.sessions.length, sessionsBefore);
+  assert.equal(await frame.locator('#hands-free').getAttribute('aria-pressed'), 'false');
+  assert.equal(await frame.locator('#notice').isHidden(), true, 'leaving is not an error');
+  check('leaving while the microphone prompt is open leaves the microphone off');
+
+  // The same while the session itself is still being set up.
+  await page.goto(`${harness.url}#voice`);
+  await page.reload();
+  frame = await voiceFrame(page);
+  current.frame = frame;
+  await frame.locator('#engine-name').filter({ hasText: 'Gemini Live' }).waitFor();
+  let openSession;
+  sessionGate = new Promise(resolve => { openSession = resolve; });
+  const connectingRequests = sessionRequests.length;
+  await frame.locator('#hands-free').click();
+  await waitFor(() => sessionRequests.length === connectingRequests + 1, 'the session request');
+  await page.locator('.nav-item[data-page="notes"]').click();
+  await waitFor(async () => (await liveTracks(frame)) === 0, 'the microphone to close as soon as the room is left');
+  openSession();
+  sessionGate = null;
+  await frame.waitForTimeout(1000);
+  assert.equal(live.sessions.length, sessionsBefore, 'no live connection was opened after the room was left');
+  assert.equal(await liveTracks(frame), 0);
+  assert.equal(await frame.locator('#hands-free').getAttribute('aria-pressed'), 'false');
+  assert.equal(await stateWord(frame), 'Ready');
+  assert.equal(await frame.locator('#notice').isHidden(), true);
+  check('leaving while the session is still connecting never opens the live connection or the microphone');
 
   assert.deepEqual(pageErrors, []);
   console.log(`PASS: ${checks.length} voice room live checks (${checks.join('; ')}).`);

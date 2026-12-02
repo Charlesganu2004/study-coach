@@ -11,6 +11,7 @@
   <script src="/voice.js" defer></script>
   <script src="/voice-live.js" defer></script>
   <script src="/voice-relay.js" defer></script>
+  <script src="/voice-past.js" defer></script>
 </head>
 <body data-state="idle">
   <main class="room" id="room" aria-labelledby="room-title">
@@ -55,6 +56,14 @@
         <summary>Notes the tutor can use <span id="notes-summary" class="muted">none</span></summary>
         <div id="notes-list" class="notes-list"></div>
         <p class="field-hint" id="notes-hint">Tick the notes you want to talk about. Only ticked notes are shared, and they go to whoever answers.</p>
+      </details>
+
+      <details id="past" class="notes">
+        <summary>Past conversations <span id="past-summary" class="muted">none</span></summary>
+        <div id="past-list" class="notes-list past-list"><p class="muted">Open this list to see what you have said here before.</p></div>
+        <div id="past-view" class="past-view" hidden></div>
+        <p class="field-hint" id="past-hint">Everything you say in this room is saved on this computer so you can read it again. Delete a conversation and it is removed for good.</p>
+        <p class="field-hint" id="past-status" role="status"></p>
       </details>
     </section>
 

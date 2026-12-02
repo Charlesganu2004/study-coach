@@ -6,15 +6,15 @@
   const $ = id => document.getElementById(id);
   const STATES = { idle: 'Ready', connecting: 'Connecting', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', stopped: 'Ready' };
   const encoder = new TextEncoder();
-  const room = { csrf: '', options: null, sources: [], engines: {}, engine: null, mode: null, active: false, busy: false, holding: false, engaged: false, latched: false, conversationId: null, saving: Promise.resolve(), suppressClickUntil: 0 };
+  const room = { csrf: '', options: null, sources: [], engines: {}, engine: null, mode: null, active: false, busy: false, holding: false, stopRequested: false, engaged: false, latched: false, conversationId: null, saving: Promise.resolve(), suppressClickUntil: 0 };
   window.voiceRoom = { factories: {} };
 
-  async function api(path, body) {
-    const post = body !== undefined;
+  async function api(path, body, method) {
+    const verb = method || (body !== undefined ? 'POST' : 'GET');
     const headers = { 'Content-Type': 'application/json' };
-    if (post) headers['X-Coach-Token'] = room.csrf;
+    if (verb !== 'GET') headers['X-Coach-Token'] = room.csrf;
     let response;
-    try { response = await fetch(path, { method: post ? 'POST' : 'GET', headers, body: post ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'same-origin' }); }
+    try { response = await fetch(path, { method: verb, headers, body: body !== undefined ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'same-origin' }); }
     catch { throw new Error('The local app is not responding. Keep its launcher open, then reload this page.'); }
     let data;
     try { data = await response.json(); }
@@ -100,6 +100,7 @@
           delete body.seconds;
         }
         $('saved-note').textContent = 'Saved on this computer.';
+        window.voiceRoom.past.refresh();
       } catch (error) {
         $('saved-note').textContent = `This part could not be saved. ${error.message}`;
       }
@@ -176,40 +177,50 @@
       : info.leaves;
   }
 
+  // True when the learner left or stopped the room while a session was still opening.
+  async function openingWasStopped() {
+    if (!room.stopRequested) return false;
+    await room.engine.stop();
+    setState('idle');
+    return true;
+  }
+
+  // The relay is never started for the learner. When live voice cannot start, the page says why
+  // and what the relay would send away, and waits for the learner to choose it.
+  function offerRelay(reason, mode) {
+    const relay = room.options.engines.find(engine => engine.id === 'relay');
+    setState('idle');
+    if (!relay || !relay.ready) { notice('error', reason); return; }
+    const caps = (room.engines.relay || (room.engines.relay = window.voiceRoom.factories.relay(ui))).capabilities();
+    const fits = mode === 'hands-free' ? caps.handsFree : caps.pushToTalk;
+    if (!fits) {
+      notice('error', `${reason} The relay, the other way to talk, cannot listen in this browser.`);
+      return;
+    }
+    const leaves = room.engines.relay.dictationOnly() ? room.options.dictation.leaves : relay.leaves;
+    notice('error', `${reason} You can talk through the relay instead. ${leaves}`, {
+      label: 'Use the relay instead',
+      run: async () => { notice('', ''); await useEngine('relay'); startSession(mode); },
+    });
+  }
+
   async function startSession(mode) {
     if (room.busy) return false;
     room.busy = true;
+    room.stopRequested = false;
     room.conversationId = null;
     notice('', '');
     refreshControls();
     try {
       await room.engine.start(mode);
+      if (await openingWasStopped()) return false;
       room.active = true;
       room.mode = mode;
       return true;
     } catch (error) {
-      const relay = room.options.engines.find(engine => engine.id === 'relay');
-      if (room.engine.id === 'gemini-live' && relay && relay.ready) {
-        await useEngine('relay');
-        const caps = room.engine.capabilities();
-        if ((mode === 'hands-free' && caps.handsFree) || (mode === 'push-to-talk' && caps.pushToTalk)) {
-          try {
-            await room.engine.start(mode);
-            room.active = true;
-            room.mode = mode;
-            notice('', `Live voice could not start (${error.message}) so the relay is being used instead.`);
-            return true;
-          } catch (second) {
-            error = second;
-          }
-        } else {
-          notice('error', `Live voice could not start (${error.message}) and the relay cannot listen in this browser.`);
-          setState('idle');
-          return false;
-        }
-      }
-      notice('error', error.message);
-      setState('idle');
+      if (room.stopRequested) { setState('idle'); return false; }
+      if (room.engine.id === 'gemini-live') offerRelay(error.message, mode);
+      else { notice('error', error.message); setState('idle'); }
       return false;
     } finally {
       room.busy = false;
@@ -218,7 +229,11 @@
   }
 
   async function stopSession() {
-    if (!room.active) return;
+    if (!room.active) {
+      // A session that is still opening gives up as soon as it can, and the microphone with it.
+      if (room.busy) { room.stopRequested = true; await room.engine.stop(); }
+      return;
+    }
     room.active = false;
     room.holding = false;
     room.engaged = false;
@@ -312,6 +327,7 @@
       room.csrf = state.csrf_token;
       room.sources = (state.sources || []).filter(source => source && source.id && source.title);
       room.options = await api('/api/voice/options');
+      window.voiceRoom.past.refresh();
     } catch (error) {
       $('engine-name').textContent = 'Not available';
       notice('error', error.message);

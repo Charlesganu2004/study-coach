@@ -68,6 +68,10 @@
     let recorder = null;
     let recorderStream = null;
     let chunks = [];
+    // Counts button presses. A recording that is still waiting for the microphone belongs to one
+    // press, and is dropped if that press has already ended.
+    let press = 0;
+    let held = false;
 
     const idleState = () => (mode === 'hands-free' ? 'listening' : 'idle');
     const idleDetail = () => (mode === 'hands-free' ? 'Go ahead, I am listening.' : 'Hold the button to talk.');
@@ -200,13 +204,30 @@
       });
     }
 
-    async function startRecording() {
+    function closeRecorder() {
+      const stream = recorderStream;
+      recorder = null;
+      recorderStream = null;
+      if (stream) for (const track of stream.getTracks()) track.stop();
+    }
+
+    async function startRecording(mine) {
+      let stream;
       try {
-        recorderStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
       } catch (error) {
-        ui.notice('error', recordingProblem(error));
+        if (mine === press) ui.notice('error', recordingProblem(error));
         return;
       }
+      // The button was let go (or the room stopped) while the browser was still asking for the
+      // microphone, so nothing is recorded and the microphone is closed again.
+      if (mine !== press || !held || !active) {
+        for (const track of stream.getTracks()) track.stop();
+        if (active && mine === press) ui.setState(idleState(), idleDetail());
+        return;
+      }
+      closeRecorder();
+      recorderStream = stream;
       chunks = [];
       recorder = new MediaRecorder(recorderStream);
       recorder.ondataavailable = event => { if (event.data && event.data.size) chunks.push(event.data); };
@@ -287,7 +308,9 @@
         window.clearTimeout(restartTimer);
         waiting = [];
         if (recognition) { const finished = recognition; recognition = null; try { finished.abort(); } catch { /* Already stopped. */ } }
-        if (recorderStream) { for (const track of recorderStream.getTracks()) track.stop(); recorderStream = null; recorder = null; }
+        press += 1;
+        held = false;
+        closeRecorder();
         interrupt();
       },
 
@@ -297,11 +320,12 @@
         heard = '';
         lastInterim = '';
         if (canListen) listen(false);
-        else if (dictation) startRecording();
+        else if (dictation) { press += 1; held = true; startRecording(press); }
       },
 
       holdEnd() {
         if (!active) return;
+        held = false;
         if (recognition) {
           try { recognition.stop(); } catch { /* It had already finished. */ }
           ui.setState('thinking', 'Finishing what you said.');

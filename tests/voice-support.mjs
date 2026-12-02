@@ -96,3 +96,26 @@ export async function readConversations(dataDir) {
 export async function overflowing(target) {
   return target.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
 }
+
+/** Runs in every page and frame: remembers every microphone stream the page opens, and can hold
+ *  the browser's answer back (set window.__mic.gate to a promise) the way a permission prompt does. */
+export function trackMicrophone() {
+  const mic = { streams: [], gate: null, open: null };
+  window.__mic = mic;
+  const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async constraints => {
+    const gate = mic.gate;
+    if (gate) await gate;
+    const stream = await original(constraints);
+    mic.streams.push(stream);
+    return stream;
+  };
+}
+
+/** Holds the next microphone request until releaseMicrophone is called. */
+export const holdMicrophone = frame => frame.evaluate(() => { window.__mic.gate = new Promise(resolve => { window.__mic.open = resolve; }); });
+
+export const releaseMicrophone = frame => frame.evaluate(() => { window.__mic.gate = null; window.__mic.open(); });
+
+/** How many microphone tracks are still capturing. */
+export const liveTracks = frame => frame.evaluate(() => window.__mic.streams.flatMap(stream => stream.getTracks()).filter(track => track.readyState === 'live').length);

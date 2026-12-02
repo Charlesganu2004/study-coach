@@ -8,7 +8,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, fixtureModel, fixtureName, startDemoHarness } from './demo-provider.mjs';
 import { waitFor } from './fake-live-socket.mjs';
-import { FAKE_KEY, launchOptions, overflowing, readConversations, stubSpeech, voiceFrame, waitForState } from './voice-support.mjs';
+import { FAKE_KEY, holdMicrophone, launchOptions, liveTracks, overflowing, readConversations, releaseMicrophone, stubSpeech, trackMicrophone, voiceFrame, waitForState } from './voice-support.mjs';
 
 const harness = await startDemoHarness({ evidence: process.env.STUDY_COACH_UI_EVIDENCE });
 const evidence = harness.evidence;
@@ -27,6 +27,7 @@ try {
   const open = async (options, size = { width: 1440, height: 1000 }) => {
     const context = await browser.newContext({ viewport: size, permissions: ['microphone'] });
     await context.addInitScript(stubSpeech, options);
+    await context.addInitScript(trackMicrophone);
     const page = await context.newPage();
     page.errors = [];
     page.chats = [];
@@ -170,6 +171,66 @@ try {
   assert.ok(tutorQuestions().includes('Dictated question words'));
   assert.equal(await frame.locator('.line.user .said').first().innerText(), 'Dictated question words');
   check('without recognition, a saved Groq connection offers push-to-talk dictation');
+
+  // A tap that ends before the browser has opened the microphone records nothing and leaves it closed.
+  assert.equal(await liveTracks(frame), 0, 'the finished recording closed its microphone');
+  await holdMicrophone(frame);
+  await dictate.hover();
+  await page.mouse.down();
+  await frame.waitForTimeout(150);
+  await page.mouse.up();
+  await frame.waitForTimeout(150);
+  await releaseMicrophone(frame);
+  await waitFor(async () => (await liveTracks(frame)) === 0 && (await frame.evaluate(() => window.__mic.streams.length)) === 2, 'the late microphone to be closed again');
+  await frame.waitForTimeout(500);
+  assert.equal(await liveTracks(frame), 0, 'no microphone stays open after a quick tap');
+  assert.equal(await frame.locator('#state-word').innerText(), 'Ready', 'the room does not claim to be recording');
+  assert.equal(await frame.locator('#talk').getAttribute('aria-pressed'), 'false');
+  assert.equal(uploads.length, 1, 'a tap that recorded nothing sends nothing');
+  check('a tap that ends before the microphone opens leaves no microphone open and no stuck Recording state');
+
+  // Press, let go and press again before the first request is answered: only the second press records.
+  await holdMicrophone(frame);
+  await page.mouse.down();
+  await frame.waitForTimeout(100);
+  await page.mouse.up();
+  await page.mouse.down();
+  await frame.waitForTimeout(100);
+  await releaseMicrophone(frame);
+  await waitForState(frame, 'Listening');
+  await frame.waitForTimeout(800);
+  assert.equal(await liveTracks(frame), 1, 'only the second press holds a microphone');
+  await page.mouse.up();
+  await frame.locator('.line.tutor .said').nth(1).waitFor();
+  await waitFor(async () => uploads.length === 2, 'the second recording to be sent');
+  assert.equal(await liveTracks(frame), 0, 'everything is closed after the recording');
+  check('a second press while the first is still waiting never leaves the first microphone open');
+
+  // Saved conversations can be read again and deleted for good, after a second look.
+  const kept = (await readConversations(harness.dataDir)).conversations;
+  assert.ok(kept.length >= 2, 'the earlier parts saved conversations');
+  await frame.locator('#past summary').click();
+  await frame.locator('#past-list .past-row').first().waitFor();
+  assert.equal(await frame.locator('#past-list .past-row').count(), kept.length);
+  assert.equal(await frame.locator('#past-summary').innerText(), String(kept.length));
+  const newest = frame.locator('#past-list .past-row').first();
+  const doomed = await newest.getAttribute('data-id');
+  await newest.getByRole('button', { name: 'Read', exact: true }).click();
+  await frame.locator('#past-view .line.user .said').filter({ hasText: 'Dictated question words' }).first().waitFor();
+  await newest.getByRole('button', { name: 'Delete', exact: true }).click();
+  await newest.getByText('Delete this conversation for good?').waitFor();
+  await newest.getByRole('button', { name: 'Keep it', exact: true }).click();
+  assert.equal((await readConversations(harness.dataDir)).conversations.length, kept.length, 'Keep it deletes nothing');
+  await newest.getByRole('button', { name: 'Delete', exact: true }).click();
+  await newest.getByRole('button', { name: 'Delete for good', exact: true }).click();
+  await frame.locator('#past-status').filter({ hasText: /Deleted/ }).waitFor();
+  const remaining = (await readConversations(harness.dataDir)).conversations;
+  assert.equal(remaining.length, kept.length - 1);
+  assert.ok(!remaining.some(conversation => conversation.id === doomed), 'the deleted transcript is gone from the data folder');
+  assert.equal(await frame.locator('#past-list .past-row').count(), kept.length - 1);
+  assert.ok(!(await frame.locator('#past-list').innerHTML()).includes(`data-id="${doomed}"`));
+  assert.equal(await frame.locator('#past-view').isHidden(), true);
+  check('saved conversations are listed, can be read again, and Delete removes one from the screen and from the data folder');
 
   // Layout of the relay's own states.
   for (const [width, height] of [[360, 740], [1440, 1000], [5120, 1440]]) {
