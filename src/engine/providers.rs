@@ -575,11 +575,49 @@ pub fn models_url(chat_endpoint: &str) -> Option<String> {
     }
 }
 
-/// Text inside a model id that marks a model that cannot chat: speech, embeddings,
-/// moderation, reranking.
-const NOT_CHAT_PARTS: [&str; 5] = ["whisper", "embed", "moderation", "rerank", "transcribe"];
-/// Whole words in a model id that mark one that cannot chat: speech output and safety filters.
-const NOT_CHAT_WORDS: [&str; 3] = ["tts", "guard", "safeguard"];
+/// Text inside a model id that marks a model that cannot chat. Used only when the
+/// provider's own list says nothing about the model's kind (see `entry_cannot_chat`).
+/// Speech: whisper, transcribe, speech, orpheus, parakeet. Embeddings and rerankers: embed,
+/// rerank. Moderation and safety classifiers: moderation, shield. Image and video
+/// generation: diffusion, imagen. Completion-only code models: starcoder, code-completion.
+/// Other tools that do not hold a conversation: calibration.
+const NOT_CHAT_PARTS: [&str; 13] = [
+    "whisper",
+    "transcribe",
+    "speech",
+    "orpheus",
+    "parakeet",
+    "embed",
+    "rerank",
+    "moderation",
+    "shield",
+    "diffusion",
+    "imagen",
+    "starcoder",
+    "code-completion",
+];
+/// Whole words in a model id (split at anything that is not a letter or digit) that mark
+/// one that cannot chat. Short words stay whole so that they never match inside a longer
+/// name: speech (tts, audio, voice), safety classifiers (guard, safeguard, safety),
+/// embeddings (bge), image and video generation (image, video, flux, sdxl), and other
+/// non-chat tools (calibration, ocr, detect, parse).
+const NOT_CHAT_WORDS: [&str; 15] = [
+    "tts",
+    "audio",
+    "voice",
+    "guard",
+    "safeguard",
+    "safety",
+    "bge",
+    "image",
+    "video",
+    "flux",
+    "sdxl",
+    "calibration",
+    "ocr",
+    "detect",
+    "parse",
+];
 
 fn is_chat_id(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
@@ -587,6 +625,52 @@ fn is_chat_id(id: &str) -> bool {
         && !lower
             .split(|ch: char| !ch.is_ascii_alphanumeric())
             .any(|word| NOT_CHAT_WORDS.contains(&word))
+}
+
+/// Whether a model-list entry says, in its own fields, that the model cannot chat: a `type`
+/// that is not a language model, `active: false`, or output modalities without text. What the
+/// provider says wins over the name patterns above; vision-language chat models take images
+/// in and text out, so they pass.
+fn entry_cannot_chat(entry: &Value) -> bool {
+    let not_text = |value: &Value| match value {
+        Value::String(text) => {
+            let lower = text.to_ascii_lowercase();
+            [
+                "embedding",
+                "audio",
+                "speech",
+                "tts",
+                "text-to-image",
+                "image-generation",
+                "text-to-video",
+                "video-generation",
+                "rerank",
+                "moderation",
+                "transcri",
+            ]
+            .iter()
+            .any(|part| lower.contains(part))
+        }
+        _ => false,
+    };
+    let text_out = |list: &Value| {
+        list.as_array().is_some_and(|items| {
+            !items.is_empty()
+                && !items.iter().any(|item| {
+                    item.as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("text"))
+                })
+        })
+    };
+    entry.get("active").and_then(Value::as_bool) == Some(false)
+        || entry.get("type").is_some_and(not_text)
+        || entry.get("model_type").is_some_and(not_text)
+        || entry.get("task").is_some_and(not_text)
+        || entry.get("output_modalities").is_some_and(text_out)
+        || entry
+            .get("architecture")
+            .and_then(|architecture| architecture.get("output_modalities"))
+            .is_some_and(text_out)
 }
 
 /// Ollama lists the models it forwards to ollama.com next to the ones it runs on this PC.
@@ -671,12 +755,11 @@ pub fn parse_model_list(kind: ProviderKind, body: &Value) -> Option<Vec<ListedMo
         } else {
             raw
         };
-        let kind_field = entry.get("type").and_then(Value::as_str).unwrap_or("llm");
         if id.is_empty()
             || id.len() > 256
             || !is_chat_id(id)
+            || entry_cannot_chat(entry)
             || (kind == ProviderKind::Ollama && is_forwarded_by_ollama(id, entry))
-            || kind_field.contains("embedding")
             || models.iter().any(|model| model.id == id)
         {
             continue;
@@ -1670,6 +1753,70 @@ mod tests {
                 model("llama-3.1-8b-instant", Some(131_072), None),
             ]
         );
+    }
+
+    #[test]
+    fn discovery_keeps_chat_models_and_refuses_the_rest() {
+        let wrong = [
+            "canopylabs/orpheus-arabic-saudi",
+            "canopylabs/orpheus-v1-english",
+            "nvidia/ising-calibration-1.5-31b",
+            "bigcode/starcoder2-15b",
+        ];
+        let right = [
+            "qwen/qwen3.8-27b",
+            "allam-2-7b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+            "google/gemma-3-12b-it",
+            "mistralai/mistral-large-4-1t-a52b",
+            "moonshotai/kimi-k3.1-pro",
+        ];
+        let body = |ids: &[&str]| {
+            let entries: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}"}}"#)).collect();
+            format!(r#"{{"data":[{}]}}"#, entries.join(","))
+        };
+        for kind in [ProviderKind::Groq, ProviderKind::Nvidia] {
+            assert!(list(kind, &body(&wrong)).is_empty());
+            let kept: Vec<String> = list(kind, &body(&right))
+                .into_iter()
+                .map(|m| m.id)
+                .collect();
+            assert_eq!(kept, right);
+        }
+        let others = [
+            "whisper-large-v3-turbo",
+            "playai-tts",
+            "meta/llama-guard-4-12b",
+            "google/shieldgemma-9b",
+            "nvidia/llama-3.1-nemoguard-8b-content-safety",
+            "baai/bge-m3",
+            "nvidia/nv-rerankqa-mistral-4b-v3",
+            "stabilityai/stable-diffusion-xl",
+            "black-forest-labs/flux.1-dev",
+            "nvidia/nemoretriever-ocr-v1",
+            "nvidia/parakeet-ctc-1.1b-asr",
+            "google/gemini-2.5-flash-audio-preview",
+            "nvidia/nemoretriever-parse",
+            "bigcode/code-completion-7b",
+        ];
+        assert!(list(ProviderKind::Nvidia, &body(&others)).is_empty());
+    }
+
+    #[test]
+    fn a_lists_own_fields_decide_before_name_patterns() {
+        let models = list(
+            ProviderKind::Groq,
+            r#"{"data":[
+              {"id":"plain-chat-model","type":"llm"},
+              {"id":"vision-chat-model","type":"vlm","architecture":{"output_modalities":["text"]}},
+              {"id":"mystery-maker-a","type":"text-to-speech"},
+              {"id":"mystery-maker-b","architecture":{"output_modalities":["image"]}},
+              {"id":"retired-chat-model","active":false}]}"#,
+        );
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["plain-chat-model", "vision-chat-model"]);
     }
 
     #[test]
