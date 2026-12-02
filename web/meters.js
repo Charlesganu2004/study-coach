@@ -4,7 +4,7 @@
 // the context meter. Every string that comes from a model or a provider is inserted as
 // text and never as markup.
 
-const meters = { data: null, skew: 0, loading: false, queued: false, started: false, open: false, baselined: false, warned: new Map() };
+const meters = { data: null, skew: 0, loading: false, queued: false, started: false, open: false, warned: new Map() };
 const levelRank = { ok: 0, unknown: 0, low: 1, critical: 2, empty: 3 };
 const levelWords = { ok: 'Plenty left', low: 'Running low', critical: 'Almost out', empty: 'Used up', unknown: 'Limit not published' };
 const iconShapes = {
@@ -235,24 +235,37 @@ function showFuelWarning(entry, level) {
   const dismiss = element('button', 'Dismiss', 'text-button');
   dismiss.type = 'button';
   dismiss.setAttribute('aria-label', `Dismiss the warning about ${name}`);
-  dismiss.addEventListener('click', () => card.remove());
+  dismiss.addEventListener('click', () => { rememberDismissed(entry.id, level); card.remove(); });
   card.append(dismiss);
   region.append(card);
   while (region.children.length > 3) region.firstElementChild.remove();
 }
 
-// A warning says a model has just turned low, critical or empty. What was already so when
-// the page opened is the starting point and is shown in the meter, not announced.
+// The warnings a learner dismissed today are remembered in this browser, so reopening the app
+// does not repeat them. Another day, or a worse state, warns again.
+function dismissedKey() { return `studyCoachFuelDismissed:${new Date().toDateString()}`; }
+function dismissedWarnings() {
+  try { return new Set(JSON.parse(localStorage.getItem(dismissedKey()) || '[]')); } catch { return new Set(); }
+}
+function rememberDismissed(id, level) {
+  try { localStorage.setItem(dismissedKey(), JSON.stringify([...dismissedWarnings().add(`${id}:${level}`)])); } catch { /* Not remembered; the warning may return. */ }
+}
+
+// A model that is low, almost out or empty is warned about as soon as the numbers load, also when
+// the app was just opened. A warning goes away by itself when the model is fine again.
 function checkFuelWarnings() {
-  const opening = !meters.baselined;
-  meters.baselined = true;
+  const region = $('fuel-warnings');
+  const dismissed = dismissedWarnings();
   for (const entry of meters.data?.models || []) {
     const level = levelRank[entry.state] ?? 0;
     const model = modelBook.list.find(item => item.id === entry.id);
-    if (level === 0) { meters.warned.delete(entry.id); continue; }
-    if (level > (meters.warned.get(entry.id) ?? 0)) {
+    const shown = [...region.querySelectorAll(`[data-model-id="${CSS.escape(entry.id)}"]`)];
+    if (level === 0) { meters.warned.delete(entry.id); shown.forEach(card => card.remove()); continue; }
+    if (model && !model.enabled) continue;
+    if (shown.some(card => card.dataset.state === entry.state)) continue;
+    if (level > (meters.warned.get(entry.id) ?? 0) || !shown.length) {
       meters.warned.set(entry.id, level);
-      if (!opening && !(model && !model.enabled)) showFuelWarning(entry, entry.state);
+      if (!dismissed.has(`${entry.id}:${entry.state}`)) showFuelWarning(entry, entry.state);
     }
   }
 }

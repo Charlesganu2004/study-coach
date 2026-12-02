@@ -142,18 +142,19 @@ function renderSources() {
 }
 
 // Which notes a test or a set of study materials uses. Until the learner changes anything, every
-// saved note is ticked. After that the ticks are exactly the learner's choice: a ticked box is
-// always used, a note without a tick never is, and the count is said in words.
+// note of their own is ticked and the sample notes are not. After that the ticks are exactly the
+// learner's choice: a ticked box is always used, a note without a tick never is, and the count is said in words.
 const sourcePickerState = new Map();
 
 function pickerSelection(prefix) {
   const available = app.state.sources.map(source => source.id);
+  const ownNotes = app.state.sources.filter(source => !source.sample).map(source => source.id);
   let selection = sourcePickerState.get(prefix);
   if (!selection) {
-    selection = { ids: new Set(available), touched: false };
+    selection = { ids: new Set(ownNotes), touched: false };
     sourcePickerState.set(prefix, selection);
   }
-  selection.ids = new Set(selection.touched ? [...selection.ids].filter(id => available.includes(id)) : available);
+  selection.ids = new Set(selection.touched ? [...selection.ids].filter(id => available.includes(id)) : ownNotes);
   return selection;
 }
 
@@ -209,6 +210,7 @@ function renderSourcePickers() {
       });
       boxes.push(checkbox);
       label.append(checkbox, element('span', source.title));
+      if (source.sample) label.append(element('span', 'Sample', 'sample-tag'));
       list.append(label);
     }
     options.append(actions, list);
@@ -219,7 +221,7 @@ function renderSourcePickers() {
 
 function sourceSelectionRequest(prefix) {
   const selection = sourcePickerState.get(prefix);
-  const source_ids = app.state.sources.map(source => source.id).filter(id => selection ? selection.ids.has(id) : true);
+  const source_ids = app.state.sources.filter(source => selection ? selection.ids.has(source.id) : !source.sample).map(source => source.id);
   if (!source_ids.length) throw new Error('Pick at least one note to use.');
   return { source_ids };
 }

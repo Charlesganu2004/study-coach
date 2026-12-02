@@ -65,6 +65,17 @@ try {
     await harness.api('/api/sources', { title: sourceTitle, text: sourceText });
     await page.reload();
     await page.locator('#note-count').filter({ hasText: String(bundled.length + 1) }).waitFor();
+    // Sample notes are listed with their tag but never ticked on their own, in Practice and in Study materials.
+    for (const [name, prefix] of [['quiz', 'quiz'], ['materials', 'material']]) {
+      await phoneNav(page, name);
+      await page.locator(`#${prefix}-source-options input`).first().waitFor({ state: 'attached' });
+      const ticks = await page.locator(`#${prefix}-source-options .source-choice`).evaluateAll(rows => rows.map(row => ({ checked: row.querySelector('input').checked, sample: Boolean(row.querySelector('.sample-tag')) })));
+      assert.equal(ticks.length, bundled.length + 1);
+      assert.equal(ticks.filter(row => row.sample).length, bundled.length, 'Sample notes keep the Sample tag in the picker.');
+      assert.deepEqual(ticks.filter(row => row.checked), [{ checked: true, sample: false }], 'Only the learner\'s own note is ticked by default.');
+      assert.equal(await page.locator(`#${prefix}-source-count`).innerText(), `Using 1 of ${bundled.length + 1} notes`);
+    }
+    check('Sample notes stay unticked by default in Practice and Study materials; the learner\'s own note is ticked');
     await phoneNav(page, 'notes');
     await shot(page, 'notes-1440-samples');
     await page.locator('#remove-samples').click();

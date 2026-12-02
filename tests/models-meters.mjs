@@ -48,8 +48,8 @@ function makeWorld() {
     ],
     providers: [
       { id: 'groq', label: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', key_page: 'https://console.groq.com/keys', needs_card: false, free_allowance: 'Free with no card; your limits are shown in your Groq account.', data_note: 'Groq does not keep what you send by default.' },
-      { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key_page: 'https://aistudio.google.com/apikey', needs_card: false, free_allowance: 'Free with no card for several models.', data_note: 'Google may use what you send to improve its products.' },
-      { id: 'cloudflare', label: 'Cloudflare Workers AI', endpoint: 'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions', key_page: 'https://developers.cloudflare.com/workers-ai/get-started/rest-api/', needs_card: 'not-stated', free_allowance: '10,000 Neurons a day free.', data_note: 'Cloudflare says it does not train on what you send.' },
+      { id: 'gemini', starter_model: 'gemini-2.5-flash', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key_page: 'https://aistudio.google.com/apikey', needs_card: false, free_allowance: 'Free with no card for several models.', data_note: 'Google may use what you send to improve its products.' },
+      { id: 'cloudflare', starter_model: '@cf/meta/stand-in', label: 'Cloudflare Workers AI', endpoint: 'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions', key_page: 'https://developers.cloudflare.com/workers-ai/get-started/rest-api/', needs_card: 'not-stated', free_allowance: '10,000 Neurons a day free.', data_note: 'Cloudflare says it does not train on what you send.' },
       { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', key_page: 'https://platform.openai.com/api-keys', needs_card: true, free_allowance: 'There is no free allowance.', data_note: 'OpenAI’s own data terms apply.' },
     ],
     usageOverall: { state: 'ok', headline: 'You have plenty of free allowance left today.', percent_left: 62, models_ready: 1, models_total: 5, next_reset_at: T0 + 7800 },
@@ -123,6 +123,7 @@ async function startMock(world) {
         item.quality = { score: 0.91, basis: 'check-up', samples: 5 };
         return send(item);
       }
+      case '/api/connections/test': return send(world.testResult || { ok: true });
       case '/api/connections':
         world.connectionBody = body;
         world.nextCustom = (world.nextCustom || 8) + 1;
@@ -134,7 +135,7 @@ async function startMock(world) {
       case '/api/quiz': return send({ id: 'quiz-1', topic: body.topic, model: 'x', questions: [{ id: 'q1', type: 'open-response', question: 'What does a unit test check?' }], route: answeredRoute() });
       case '/api/quiz/grade': return send({ status: 'correct', feedback: 'You included the key idea.', solution: citation.quote, citations: [citation], route: route('m-groq-20', [{ model_id: 'm-groq-20', outcome: 'ok', reason: 'Answered.' }]) });
       case '/api/materials':
-        if (request.method === 'GET') return send({ entries: [] });
+        if (request.method === 'GET') return send({ entries: world.materialEntries || [] });
         return send({ id: 'material-1', kind: 'notes', title: 'Testing study notes', sections: [{ heading: 'Unit tests', text: citation.quote }], cards: [], citations: [citation], route: answeredRoute() });
       case '/api/chat': {
         if (world.chatReplies) return send(world.chatReplies(body));
@@ -274,6 +275,8 @@ async function addAFreeModel() {
   assert.equal(await find.isDisabled(), true, 'A provider must be chosen first.');
   await first.getByRole('radio').check();
   assert.equal(await page.locator('#wizard-model').inputValue(), 'openai/gpt-oss-120b');
+  assert.equal(await page.locator('#wizard-model').isVisible(), false, 'A learner is not asked for a model name: it is chosen and hidden under a disclosure.');
+  assert.equal(await page.locator('#wizard-model-choice > summary').innerText(), 'Choose a different model');
   assert.equal(await page.locator('#wizard-key').getAttribute('type'), 'password');
   assert.equal(await page.locator('#wizard-key').getAttribute('autocomplete'), 'new-password');
   assert.match(await page.locator('.wizard-step').nth(1).innerText(), /A key is a private code from your provider that lets Study Coach use your free account, and it stays on this computer\./);
@@ -286,8 +289,8 @@ async function addAFreeModel() {
   assert.equal(saved.api_key, secretKey);
   assert.equal(saved.provider, 'groq');
   assert.equal(saved.endpoint, 'https://api.groq.com/openai/v1/chat/completions');
-  const order = world.requests.filter(request => ['/api/connections', '/api/models/refresh'].includes(request.path)).map(request => request.path);
-  assert.deepEqual(order.slice(0, 2), ['/api/connections', '/api/models/refresh']);
+  const order = world.requests.filter(request => ['/api/connections/test', '/api/connections', '/api/models/refresh'].includes(request.path)).map(request => request.path);
+  assert.deepEqual(order.slice(0, 3), ['/api/connections/test', '/api/connections', '/api/models/refresh'], 'The key is tested before anything is saved.');
   assert.equal(await page.locator('#wizard-key').inputValue(), '', 'The key field is emptied after saving.');
   assert.equal((await page.locator('body').innerText()).includes(secretKey), false, 'The key is never echoed back.');
   assert.equal(await page.evaluate(key => JSON.stringify([localStorage, sessionStorage]).includes(key) || document.documentElement.outerHTML.includes(key), secretKey), false, 'The key is never written to web storage or the page.');
@@ -297,7 +300,7 @@ async function addAFreeModel() {
   await cards.nth(2).getByRole('radio').check();
   await page.locator('#wizard-account').waitFor();
   await page.locator('#wizard-key').fill(secretKey);
-  await page.locator('#wizard-model').fill('@cf/meta/stand-in');
+  assert.equal(await page.locator('#wizard-model').inputValue(), '@cf/meta/stand-in', 'The starter model is filled in from the provider list.');
   await page.locator('#wizard-account').fill('bad id');
   await page.getByRole('button', { name: 'Find my models' }).click();
   await page.locator('#wizard-message').getByText(/account ID exactly as the key page shows it/).waitFor();
@@ -307,6 +310,20 @@ async function addAFreeModel() {
   assert.equal(lastRequest(world, '/api/connections').body.endpoint, 'https://api.cloudflare.com/client/v4/accounts/abcdef0123456789/ai/v1/chat/completions');
   assert.equal(lastRequest(world, '/api/connections').body.provider, 'custom');
   check('A provider whose address holds an account ID asks for it and fills it in');
+  // A key the service does not accept is said plainly, nothing is saved and the key stays for a retry.
+  await cards.nth(1).getByRole('radio').check();
+  assert.equal(await page.locator('#wizard-model').inputValue(), 'gemini-2.5-flash', 'Google Gemini starts on its own starter model.');
+  const savedBefore = world.requests.filter(request => request.path === '/api/connections').length;
+  world.testResult = { ok: false, reason: 'key', message: 'This key was not accepted. Copy it again from the key page and paste it here.' };
+  await page.locator('#wizard-key').fill('test-key-123');
+  await page.getByRole('button', { name: 'Find my models' }).click();
+  await page.locator('#wizard-message').getByText('This key was not accepted. Copy it again from the key page and paste it here.').waitFor();
+  assert.equal(world.requests.filter(request => request.path === '/api/connections').length, savedBefore, 'A key that fails the test is not saved.');
+  assert.equal(await page.locator('#wizard-key').inputValue(), 'test-key-123', 'The key stays so it can be corrected.');
+  assert.equal(await page.locator('#wizard-result').innerText(), '', 'No model is reported ready after a failed test.');
+  await shot(page, 'wizard-bad-key-desktop-dark.png');
+  world.testResult = null;
+  check('The wizard tests the key first: a wrong key is said in plain words, nothing is saved and nothing is reported ready');
   // Advanced holds the existing custom form, collapsed.
   assert.equal(await page.locator('#advanced-models').evaluate(node => node.open), false);
   assert.equal(await page.locator('#connection-name').isVisible(), false);
@@ -491,6 +508,85 @@ async function chipsAndTakeover() {
   assert.equal('profile' in lastRequest(world, '/api/materials').body, false);
   assert.equal('route' in JSON.parse(await page.evaluate(() => JSON.stringify(materials.selected))), false, 'The route is kept apart from the saved material.');
   check('The practice test, its grade and the study material each show the chip, and none sends a profile');
+  await close();
+}
+
+async function takeoverRules() {
+  const world = makeWorld();
+  const { page, close } = await openPage(world);
+  const sentence = route => page.evaluate(found => takeoverSentence(found), route);
+  const attempt = (model_id, outcome) => ({ model_id, outcome, reason: '' });
+  assert.equal(await sentence({ model_id: 'm-groq-120', attempts: [attempt('m-groq-120', 'failed-check'), attempt('m-groq-120', 'ok')] }), null, 'The same model asked again is not a takeover.');
+  assert.equal(await sentence({ model_id: 'm-groq-120', attempts: [attempt('m-groq-120', 'ok')] }), null);
+  const three = await sentence({ model_id: 'zz-unknown-c', attempts: [attempt('m-groq-20', 'limit'), attempt('zz-unknown-b', 'error'), attempt('zz-unknown-c', 'ok')] });
+  assert.equal(three.includes('zz-unknown'), false, `A raw model id is never shown: ${three}`);
+  assert.match(three, /^Groq 20B ran out, so .+ took over\.( Groq 20B is back at .+)?$/);
+  const back = await page.evaluate(() => clockTime(modelBook.list.find(model => model.id === 'm-groq-20').cooldown_until));
+  const again = await sentence({ model_id: 'm-groq-120', attempts: [attempt('m-groq-20', 'limit'), attempt('m-groq-20', 'limit'), attempt('m-groq-120', 'ok')] });
+  assert.equal(again, `Groq 20B ran out, so Groq 120B took over. Groq 20B is back at ${back}.`);
+  assert.match(back, /^\d{1,2}:\d{2}\s?(AM|PM)$/);
+  check('The takeover banner appears only when a different model answered, never prints a model id and says when the resting model returns');
+  await close();
+}
+
+async function warningOnOpening() {
+  const world = makeWorld();
+  world.usageModels['m-groq-120'] = { ...world.usageModels['m-groq-120'], state: 'critical' };
+  world.usageModels['m-groq-20'] = { ...world.usageModels['m-groq-20'], state: 'ok' };
+  const { page, close } = await openPage(world);
+  const warnings = page.locator('#fuel-warnings');
+  await warnings.getByText(/Groq 120B is almost out of allowance/).waitFor();
+  assert.equal(await warnings.locator('.fuel-warning').count(), 1, 'A model that is almost out when the app opens is warned about at once.');
+  // The model recovers: its warning goes away by itself.
+  world.usageModels['m-groq-120'] = { ...world.usageModels['m-groq-120'], state: 'ok' };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.querySelectorAll('#fuel-warnings .fuel-warning').length === 0);
+  // A dismissed warning stays dismissed for the day when the page is opened again.
+  world.usageModels['m-groq-120'] = { ...world.usageModels['m-groq-120'], state: 'low' };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await warnings.getByRole('button', { name: 'Dismiss the warning about Groq 120B' }).click();
+  await page.reload();
+  await page.locator('#fuel-meter .fuel-button').waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await warnings.locator('.fuel-warning').count(), 0, 'A warning dismissed today is not repeated on reopening.');
+  check('A model that is low or almost out is warned about when the app opens, the warning clears when it recovers, and a dismissed warning is not repeated that day');
+  await close();
+}
+
+async function flashcardStudy() {
+  const world = makeWorld();
+  world.materialEntries = [{ id: 'cards-1', kind: 'flashcards', title: 'Heart cards', sections: [], cards: [{ front: 'Front one', back: 'Back one' }, { front: 'Front two', back: 'Back two' }, { front: 'Front three', back: 'Back three' }], citations: [], diagram: null }];
+  const { page, close } = await openPage(world);
+  await goTo(page, 'materials');
+  await page.locator('.material-library-item').first().click();
+  await page.getByRole('button', { name: 'Study these cards' }).click();
+  await page.locator('.card-study-progress').getByText('Card 1 of 3').waitFor();
+  assert.equal(await page.locator('.card-study-text').innerText(), 'Front one');
+  assert.equal(await page.locator('#material-content').isVisible(), false, 'The list of cards steps aside while studying.');
+  await page.getByRole('button', { name: 'Show answer' }).click();
+  assert.equal(await page.locator('.card-study-text').innerText(), 'Back one');
+  await shot(page, 'flashcard-study-desktop-dark.png');
+  await page.getByRole('button', { name: 'Knew it' }).click();
+  await page.locator('.card-study-progress').getByText('Card 2 of 3').waitFor();
+  await page.getByRole('button', { name: 'Show answer' }).click();
+  await page.getByRole('button', { name: 'Missed it' }).click();
+  await page.getByRole('button', { name: 'Show answer' }).click();
+  await page.getByRole('button', { name: 'Missed it' }).click();
+  await page.locator('.card-study-result').getByText('You knew 1 of 3.').waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('studyCoachMissedCards:cards-1'))), [1, 2], 'Missed cards are saved for a retry.');
+  await page.getByRole('button', { name: 'Study the 2 you missed' }).click();
+  await page.locator('.card-study-progress').getByText('Card 1 of 2').waitFor();
+  assert.equal(await page.locator('.card-study-text').innerText(), 'Front two');
+  await page.getByRole('button', { name: 'Show answer' }).click();
+  await page.getByRole('button', { name: 'Knew it' }).click();
+  await page.getByRole('button', { name: 'Show answer' }).click();
+  await page.getByRole('button', { name: 'Knew it' }).click();
+  await page.locator('.card-study-result').getByText('You knew 2 of 2.').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('studyCoachMissedCards:cards-1')), null, 'Nothing is left to retry once every card was known.');
+  await page.getByRole('button', { name: 'Back to the cards' }).click();
+  assert.equal(await page.locator('#material-content').isVisible(), true);
+  assert.equal(await page.locator('.flashcard').count(), 3, 'The full list with Reveal answer is still there.');
+  check('Flashcards can be studied one at a time: flip, Knew it, Missed it, progress, and only the missed cards can be retried');
   await close();
 }
 
@@ -777,6 +873,17 @@ async function realService() {
     await shot(page, 'real-service-fuel-meter.png');
     await page.keyboard.press('Escape');
     await shot(page, 'real-service-models.png');
+    // The tutor's default "Ask the best model" uses the whole pool, not the saved group whose default model has no key.
+    await goTo(page, 'tutor');
+    assert.equal(await page.getByRole('radio', { name: 'Ask the best model' }).isChecked(), true);
+    await page.locator('#tutor-message').fill('Explain what a unit test checks.');
+    await page.locator('#tutor-send').click();
+    await page.locator('.tutor-reply-text').waitFor();
+    assert.equal(await page.locator('.tutor-reply').count(), 1, 'One reply, not one per saved model.');
+    assert.equal(await page.locator('.tutor-reply-error').count(), 0, await page.locator('#tutor-thread').innerText());
+    assert.match(await page.locator('.tutor-reply-text').innerText(), /Local demonstration fixture reply/);
+    assert.equal(await page.locator('.tutor-reply summary').innerText(), `Answered by ${fixtureName}`);
+    check('Real service: "Ask the best model" in the tutor answers through the one ready model although the saved tutor model needs a key');
     // The check-up spends requests only after the learner agrees; the stand-in answers the five questions.
     await goTo(page, 'study');
     assert.equal(harness.providerErrors.length, 0, harness.providerErrors.join('; '));
@@ -794,7 +901,10 @@ try {
   await modelsPageStates();
   await addAFreeModel();
   await fuelMeter();
+  await warningOnOpening();
+  await flashcardStudy();
   await chipsAndTakeover();
+  await takeoverRules();
   await unavailablePanels();
   await contextMeter();
   await tutorModes();

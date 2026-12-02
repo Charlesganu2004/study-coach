@@ -62,6 +62,113 @@ function drawMaterialDiagram(diagram) {
   return svg;
 }
 
+// ---------- Studying flashcards one at a time ----------
+
+// Cards a learner missed are kept in this browser for each set, so the next visit can retry only those.
+function missedKey(entry) { return `studyCoachMissedCards:${entry.id}`; }
+function savedMissed(entry) {
+  try {
+    const found = JSON.parse(localStorage.getItem(missedKey(entry)) || '[]');
+    return Array.isArray(found) ? found.filter(index => Number.isInteger(index) && index >= 0 && index < (entry.cards || []).length) : [];
+  } catch { return []; }
+}
+function keepMissed(entry, indexes) {
+  try {
+    if (indexes.length) localStorage.setItem(missedKey(entry), JSON.stringify(indexes)); else localStorage.removeItem(missedKey(entry));
+  } catch { /* Not remembered; the next visit starts with every card. */ }
+}
+
+function renderStudyLauncher(entry) {
+  const holder = element('div', null, 'card-study');
+  holder.id = 'material-study';
+  fillStudyLauncher(holder, entry);
+  return holder;
+}
+
+function fillStudyLauncher(holder, entry) {
+  const missed = savedMissed(entry);
+  const start = (order, label) => {
+    const button = element('button', label, 'button');
+    button.type = 'button';
+    button.addEventListener('click', () => runCardStudy(holder, entry, order));
+    return button;
+  };
+  const row = element('div', null, 'card-study-start');
+  row.append(start(entry.cards.map((_, index) => index), 'Study these cards'));
+  if (missed.length) row.append(start(missed, `Retry the ${missed.length} you missed`));
+  holder.replaceChildren(row);
+}
+
+function runCardStudy(holder, entry, order) {
+  const content = $('material-content');
+  content.hidden = true;
+  const knew = [];
+  const missed = [];
+  let position = 0;
+  let flipped = false;
+  const stop = () => { content.hidden = false; fillStudyLauncher(holder, entry); };
+  const draw = () => {
+    if (position >= order.length) { finish(); return; }
+    const card = entry.cards[order[position]];
+    const panel = element('section', null, 'card-study-panel');
+    panel.setAttribute('aria-label', 'Studying flashcards');
+    const progress = element('p', `Card ${position + 1} of ${order.length}`, 'card-study-progress');
+    progress.setAttribute('role', 'status');
+    const meter = element('span', null, 'card-study-bar');
+    meter.setAttribute('aria-hidden', 'true');
+    meter.append(element('span'));
+    meter.firstChild.style.width = `${Math.round((position / order.length) * 100)}%`;
+    const face = element('div', null, 'card-study-face');
+    face.append(element('small', flipped ? 'Answer' : 'Question', 'card-study-side'), element('p', flipped ? card.back : card.front, 'card-study-text'));
+    const actions = element('div', null, 'card-study-actions');
+    if (!flipped) {
+      const flip = element('button', 'Show answer', 'button');
+      flip.type = 'button';
+      flip.addEventListener('click', () => { flipped = true; draw(); });
+      actions.append(flip);
+    } else {
+      const answer = (list, label, className) => {
+        const button = element('button', label, className);
+        button.type = 'button';
+        button.addEventListener('click', () => { list.push(order[position]); position++; flipped = false; draw(); });
+        return button;
+      };
+      actions.append(answer(knew, 'Knew it', 'button'), answer(missed, 'Missed it', 'button'));
+    }
+    const leave = element('button', 'Stop studying', 'text-button');
+    leave.type = 'button';
+    leave.addEventListener('click', stop);
+    actions.append(leave);
+    panel.append(progress, meter, face, actions);
+    holder.replaceChildren(panel);
+    (actions.querySelector('button') || panel).focus();
+  };
+  const finish = () => {
+    const everyone = new Set(missed);
+    // A retry leaves untouched the cards that were missed earlier and not asked this time.
+    const earlier = savedMissed(entry).filter(index => !order.includes(index));
+    keepMissed(entry, [...new Set([...earlier, ...everyone])].sort((a, b) => a - b));
+    const panel = element('section', null, 'card-study-panel');
+    const result = element('p', `You knew ${knew.length} of ${order.length}.`, 'card-study-result');
+    result.setAttribute('role', 'status');
+    const actions = element('div', null, 'card-study-actions');
+    if (missed.length) {
+      const again = element('button', `Study the ${missed.length} you missed`, 'button');
+      again.type = 'button';
+      again.addEventListener('click', () => runCardStudy(holder, entry, [...missed].sort((a, b) => a - b)));
+      actions.append(again);
+    }
+    const back = element('button', 'Back to the cards', missed.length ? 'text-button' : 'button');
+    back.type = 'button';
+    back.addEventListener('click', stop);
+    actions.append(back);
+    panel.append(result, missed.length ? element('p', 'The cards you missed are saved here, so you can come back to only those.', 'field-hint') : element('p', 'Every card was a hit.', 'field-hint'), actions);
+    holder.replaceChildren(panel);
+    actions.querySelector('button').focus();
+  };
+  draw();
+}
+
 function renderMaterial(entry) {
   materials.selected = entry;
   $('material-empty').hidden = true;
@@ -69,6 +176,8 @@ function renderMaterial(entry) {
   $('material-kind-label').textContent = entry.kind === 'flashcards' ? 'Flashcards / Active recall' : entry.kind === 'memory' ? 'Memory aids / Original acronyms and songs' : 'Study notes / Source grounded';
   $('material-document-title').textContent = entry.title;
   window.showRouteChip?.('material-route', materials.routes.get(entry.id));
+  document.getElementById('material-study')?.remove();
+  $('material-content').hidden = false;
   $('material-content').replaceChildren();
   $('material-diagram').replaceChildren();
   $('material-citations').replaceChildren();
@@ -85,6 +194,7 @@ function renderMaterial(entry) {
     detail.append(front, element('p', card.back));
     $('material-content').append(detail);
   });
+  if (entry.kind === 'flashcards' && entry.cards?.length) $('material-content').before(renderStudyLauncher(entry));
   const diagram = drawMaterialDiagram(entry.diagram);
   if (diagram) {
     $('material-diagram').append(element('h3', entry.diagram.title || 'How the ideas connect'), diagram);
