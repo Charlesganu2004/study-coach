@@ -14,7 +14,7 @@ const { chromium } = require(process.env.STUDY_COACH_PLAYWRIGHT || 'playwright')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const evidence = process.env.STUDY_COACH_UI_EVIDENCE || await mkdtemp(path.join(os.tmpdir(), 'study-coach-new-ui-'));
 await mkdir(evidence, { recursive: true });
-const assets = new Map(await Promise.all(['index.html', 'app.js', 'navigation.js', 'studio.js', 'guide.js', 'tutor.js', 'materials.js', 'app.css', 'guide.css', 'tutor.css', 'print.css'].map(async name => [name === 'index.html' ? '/' : `/${name}`, await readFile(path.join(root, 'web', name))])));
+const assets = new Map(await Promise.all(['index.html', 'app.js', 'navigation.js', 'guide.js', 'tutor.js', 'materials.js', 'meters.js', 'models.js', 'app.css', 'guide.css', 'tutor.css', 'tokens.css', 'meters.css', 'models.css', 'print.css'].map(async name => [name === 'index.html' ? '/' : `/${name}`, await readFile(path.join(root, 'web', name))])));
 const citation = { source_id: 'S3', quote: 'A unit test checks one function in isolation.' };
 const state = {
   guide_visible: false,

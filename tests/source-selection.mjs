@@ -12,7 +12,7 @@ const { chromium } = require(process.env.STUDY_COACH_PLAYWRIGHT || 'playwright')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const evidence = path.join(root, 'target', 'source-selection-verification');
 await mkdir(evidence, { recursive: true });
-const assets = new Map(await Promise.all(['index.html', 'app.js', 'navigation.js', 'studio.js', 'guide.js', 'tutor.js', 'materials.js', 'app.css', 'guide.css', 'tutor.css', 'print.css'].map(async name => [name === 'index.html' ? '/' : `/${name}`, await readFile(path.join(root, 'web', name))])));
+const assets = new Map(await Promise.all(['index.html', 'app.js', 'navigation.js', 'guide.js', 'tutor.js', 'materials.js', 'meters.js', 'models.js', 'app.css', 'guide.css', 'tutor.css', 'tokens.css', 'meters.css', 'models.css', 'print.css'].map(async name => [name === 'index.html' ? '/' : `/${name}`, await readFile(path.join(root, 'web', name))])));
 const state = {
   guide_visible: false,
   version: '0.2.0', csrf_token: 'source-selection-test', data_dir: 'Isolated fixture',
