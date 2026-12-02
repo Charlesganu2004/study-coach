@@ -736,6 +736,7 @@ impl App {
                     "/api/answer",
                     "/api/shutdown",
                     "/api/connections",
+                    "/api/connections/test",
                     "/api/quiz",
                     "/api/quiz/grade",
                     "/api/quiz/solution",
@@ -771,6 +772,7 @@ impl App {
                     "/api/sources" => self.add_source(&body),
                     "/api/sources/sample" => self.add_sample_sources(),
                     "/api/connections" => self.add_connection(&body),
+                    "/api/connections/test" => self.test_connection(&body),
                     "/api/quiz" => self.create_quiz(&body),
                     "/api/quiz/grade" => self.grade_quiz(&body, false),
                     "/api/quiz/solution" => self.grade_quiz(&body, true),
@@ -892,10 +894,17 @@ impl App {
     }
 
     fn tutor_chat(&mut self, body: &Value) -> Result<Value, (u16, String)> {
-        let ids = self.active_chat_profiles().to_vec();
-        if body
-            .get("profiles")
-            .is_some_and(|snapshot| snapshot != &json!(ids))
+        // "Ask the best model" sends one request to the whole pool; only "all" uses the saved group.
+        let best = body["ask"].as_str() == Some("best");
+        let ids = if best {
+            vec!["best".to_owned()]
+        } else {
+            self.active_chat_profiles().to_vec()
+        };
+        if !best
+            && body
+                .get("profiles")
+                .is_some_and(|snapshot| snapshot != &json!(ids))
         {
             return Err((
                 409,
@@ -926,15 +935,23 @@ impl App {
         self.router.cooldowns.expire(now);
         let mut jobs = Vec::with_capacity(ids.len());
         for (id, messages) in ids.iter().zip(&conversations) {
-            let profile = self.profile(id)?;
-            let description = json!({"profile":id,"name":profile["name"],"model":profile["model"],"grounded":grounded});
-            // Each selected model answers for itself: the plan holds that model only.
-            let own = pool.only(id);
+            let (description, own, pin) = if best {
+                // The Conductor chooses: the whole pool, no pin, fallback and takeover as everywhere else.
+                (json!({"grounded":grounded}), pool.clone(), None)
+            } else {
+                let profile = self.profile(id)?;
+                (
+                    json!({"profile":id,"name":profile["name"],"model":profile["model"],"grounded":grounded}),
+                    // Each selected model answers for itself: the plan holds that model only.
+                    pool.only(id),
+                    Some(id.as_str()),
+                )
+            };
             let call = conductor::Call {
                 task: Task::TutorChat,
                 messages,
                 strict_json: false,
-                pin: Some(id.as_str()),
+                pin,
                 temperature,
                 max_tokens,
                 timeout_seconds,
