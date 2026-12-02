@@ -37,7 +37,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (request.url().endsWith('/api/answer') && request.method() === 'POST') calls++; });
   await page.goto(url);
-  await page.getByText('Groq key ready', { exact: true }).waitFor();
+  await page.getByText(/^\d+ models? ready$/).waitFor();
   await page.locator('#question').fill('What is a unit test?');
   const pending = page.waitForResponse(response => response.url().endsWith('/api/answer'), { timeout: 180000 });
   await page.locator('#ask-button').click();

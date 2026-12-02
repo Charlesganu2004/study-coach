@@ -51,6 +51,7 @@ try {
   await page.goto(harness.url);
   await page.locator('#note-count').filter({ hasText: String(initial.sources.length + 1) }).waitFor();
   await navigate(page, 'settings');
+  await page.locator('#advanced-models > summary').click();
   await page.locator('#show-add-connection').click();
   await page.locator('#connection-provider').selectOption('custom');
   await page.locator('#connection-name').fill(fixtureName);
@@ -58,10 +59,9 @@ try {
   await page.locator('#connection-endpoint').fill(harness.endpoint);
   await page.locator('#add-connection').click();
   await page.locator('.connection-row').filter({ hasText: fixtureName }).waitFor();
-  await page.getByRole('button', { name: `Use ${fixtureModel}`, exact: true }).click();
-  await page.getByRole('button', { name: `${fixtureModel} selected`, exact: true }).waitFor();
+  await page.locator('.model-card').filter({ has: page.getByRole('heading', { name: fixtureName, exact: true }) }).locator('.state-badge', { hasText: 'Ready' }).waitFor();
   const connected = await harness.api('/api/state');
-  check('Custom keyless loopback model can be added and selected in UI', connected.selected_profile.startsWith('custom-'));
+  check('Custom keyless loopback model can be added in the UI and shows as a ready model', connected.profiles.some(item => item.name === fixtureName));
   check('Connection metadata exposes readiness without credentials', connected.profiles.at(-1).requires_key === false && connected.profiles.at(-1).api_key === undefined);
   await screenshot(page, 'connections');
 
@@ -218,7 +218,7 @@ try {
   await context.close();
   await harness.restart();
   const reopened = await harness.api('/api/state');
-  check('Custom connection and selected model survive restart', reopened.selected_profile === connected.selected_profile && reopened.profiles.some(item => item.name === fixtureName));
+  check('Custom connection survives restart', reopened.profiles.some(item => item.name === fixtureName));
   check('Generated materials survive restart', JSON.stringify(await harness.api('/api/materials')) === JSON.stringify(libraryBeforeRestart));
   check('Quiz progress survives restart', JSON.stringify(await harness.api('/api/progress')) === JSON.stringify(progressBeforeRestart));
   check('Mock provider accepted every real request', harness.providerErrors.length === 0);

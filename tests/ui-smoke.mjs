@@ -38,7 +38,7 @@ try {
   const page = await context.newPage();
   page.on('pageerror', error => failures.push(error.message));
   await page.goto(url);
-  await page.getByText('Connection needed', { exact: true }).waitFor();
+  await page.getByText('No model ready', { exact: true }).waitFor();
   assert.equal(await page.locator('#note-count').innerText(), '12');
   assert.match(await readFile(path.join(dataDir, '.env'), 'utf8'), /GROQ_API_KEY=\s*\nNVIDIA_API_KEY=\s*$/);
   await page.screenshot({ path: path.join(evidence, 'desktop-first-launch.png'), fullPage: true });
@@ -74,10 +74,11 @@ try {
   await imported.getByRole('button', { name: 'Remove source' }).click();
   await page.locator('#note-count').filter({ hasText: '13' }).waitFor();
   await page.locator('.nav-item[data-page="settings"]').click();
+  await page.locator('#advanced-models > summary').click();
   const dummy = 'ui-fixture-only-not-a-provider-credential-832649';
   await page.locator('#groq-key').fill(dummy);
   await page.locator('#save-settings').click();
-  await page.getByText(/Connection saved locally/).waitFor();
+  await page.getByText(/Keys saved on this computer/).waitFor();
   assert.equal(await page.locator('#groq-key').inputValue(), '');
   assert.equal(await page.locator('#groq-key-state').innerText(), 'Saved');
   const state = await (await page.request.get(`${url}api/state`)).json();

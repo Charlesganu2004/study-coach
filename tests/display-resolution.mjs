@@ -271,9 +271,10 @@ try {
   // 2. Both themes: contrast, mount point for the usage meter, and the controls.
   {
     const { context, page, errors } = await open(browser, 1440, 900);
-    const meter = await page.locator('#fuel-meter').evaluate(node => ({ live: node.getAttribute('aria-live'), cls: node.className, empty: node.childNodes.length === 0, width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }));
-    assert.deepEqual({ live: meter.live, cls: meter.cls, empty: meter.empty }, { live: 'polite', cls: 'fuel-meter', empty: true });
-    assert.ok(meter.width <= 1 && meter.height <= 1, 'The empty usage meter takes space.');
+    await page.locator('#fuel-meter .fuel-button').waitFor();
+    const meter = await page.locator('#fuel-meter').evaluate(node => ({ live: node.getAttribute('aria-live'), cls: node.className, buttons: node.querySelectorAll('button').length, height: node.getBoundingClientRect().height }));
+    assert.deepEqual({ live: meter.live, cls: meter.cls, buttons: meter.buttons }, { live: null, cls: 'fuel-meter', buttons: 1 });
+    assert.ok(meter.height < 80, 'The usage meter fits in the top bar.');
     const checks = [['body', '.answer-empty p', 'body text'], ['body', '.context-panel > .muted', 'muted text'], ['body', '#ask-button', 'primary button'], ['body', '.context-panel .text-button', 'link'], ['body', '.suggestions button', 'secondary button'], ['body', '.nav-item:not(.active)', 'navigation'], ['body', '.nav-item.active', 'active navigation'], ['body', '.study-heading .home-intro', 'hero text']];
     await page.selectOption('#motion-select', 'off');
     for (const theme of themes) {
@@ -321,7 +322,7 @@ try {
     });
     const page = await context.newPage();
     await page.goto(harness.url);
-    await page.locator('#setup-notice').getByRole('button', { name: 'Set up connection' }).waitFor();
+    await page.locator('#setup-notice').getByRole('button', { name: 'Add a model' }).waitFor();
     const timing = await page.evaluate(() => ({ appliedAt: window.__appliedAt, paint: performance.getEntriesByName('first-paint')[0]?.startTime ?? null, theme: document.documentElement.dataset.theme, motion: document.documentElement.dataset.motion }));
     assert.equal(timing.theme, 'light');
     assert.equal(timing.motion, 'reduced');

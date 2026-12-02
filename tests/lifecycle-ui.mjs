@@ -69,7 +69,7 @@ try {
   const page = await context.newPage();
   page.on('pageerror', error => failures.push(error.message));
   await page.goto(first.url);
-  await page.getByText('Connection needed', { exact: true }).waitFor();
+  await page.getByText('No model ready', { exact: true }).waitFor();
   await expectXInViewport(page);
   checks.push('Labelled desktop X has a 44px touch target.');
   await page.screenshot({ path: path.join(evidence, 'desktop-close-control.png') });
@@ -94,14 +94,14 @@ try {
   checks.push('Cancelling close preserves an unsaved note and keeps the service running.');
   await page.locator('#note-title').fill('');
   await page.locator('.nav-item[data-page="settings"]').click();
-  await page.locator('#profile').selectOption('groq-20b');
+  await page.locator('#advanced-models > summary').click();
+  await page.locator('#groq-key').fill('lifecycle-ui-only-fake-credential');
   page.once('dialog', dialog => dialog.dismiss());
   await page.locator('#close-app').click();
-  assert.equal(await page.locator('#profile').inputValue(), 'groq-20b');
-  checks.push('Cancelling close also preserves an unsaved model selection.');
-  await page.locator('#groq-key').fill('lifecycle-ui-only-fake-credential');
+  assert.equal(await page.locator('#groq-key').inputValue(), 'lifecycle-ui-only-fake-credential');
+  checks.push('Cancelling close also preserves an unsaved key.');
   await page.locator('#save-settings').click();
-  await page.getByText(/Connection saved locally/).waitFor();
+  await page.getByText(/Keys saved on this computer/).waitFor();
   const credentialBefore = await readFile(path.join(dataDir, '.env'));
 
   await page.route('**/api/shutdown', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Lifecycle fixture: shutdown unavailable.' }) }));
@@ -174,10 +174,10 @@ try {
   const restoredPage = await context.newPage();
   restoredPage.on('pageerror', error => failures.push(error.message));
   await restoredPage.goto(reopened.url);
-  await restoredPage.getByText('Groq key ready', { exact: true }).waitFor();
+  await restoredPage.getByText(/^\d+ models? ready$/).waitFor();
   assert.equal(await restoredPage.locator('#note-count').innerText(), '13');
   const restored = await (await fetch(`${reopened.url}api/state`)).json();
-  assert.equal(restored.selected_profile, 'groq-20b');
+  assert.equal(restored.selected_profile, 'groq-120b');
   assert.equal(restored.keys.groq, true);
   assert.ok(restored.sources.some(source => source.title === 'Retained lifecycle notes'));
   assert.equal(JSON.stringify(restored).includes('lifecycle-ui-only-fake-credential'), false);

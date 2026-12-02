@@ -1,1 +1,127 @@
-/* Styles for the usage meters. */
+/* Meters: the fuel gauge, the number rows, warnings, the context meter, the "Answered by"
+   chip, the takeover banner and the panel for a request nothing could answer.
+   Colours, radii and spacing come from tokens.css only. */
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* One meaning per colour, always paired with an icon and words. */
+[data-state="ok"], [data-state="ready"] { --state-ink: var(--correct); --state-bg: var(--correct-bg); }
+[data-state="low"], [data-state="cooling"], [data-state="warn"] { --state-ink: var(--close); --state-bg: var(--close-bg); }
+[data-state="critical"], [data-state="empty"], [data-state="bad"], [data-state="offline"], [data-state="needs-key"] { --state-ink: var(--incorrect); --state-bg: var(--incorrect-bg); }
+[data-state="unknown"], [data-state="idle"], [data-state="disabled"] { --state-ink: var(--muted); --state-bg: var(--surface-raised); }
+
+.meter-icon { width: 1.15em; height: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- Fuel meter in the top bar ---------- */
+.fuel-meter { position: relative; }
+.fuel-button {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  justify-content: center; min-width: var(--target); min-height: var(--target); padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-pill);
+  background: var(--surface-deep); color: var(--ink); font-size: var(--fs-xs); white-space: nowrap;
+}
+.fuel-button:hover, .fuel-button[aria-expanded="true"] { border-color: var(--accent); }
+.fuel-icon-slot { display: inline-flex; color: var(--state-ink, var(--muted)); }
+.fuel-gauge { display: block; width: 3rem; height: 0.5rem; overflow: hidden; border-radius: var(--radius-pill); background: var(--line); }
+.fuel-gauge > span { display: block; height: 100%; border-radius: inherit; background: var(--state-ink, var(--muted)); }
+.fuel-gauge[data-known="false"], .meter-bar[data-known="false"] { background: repeating-linear-gradient(90deg, var(--line-strong) 0 0.25rem, transparent 0.25rem 0.5rem); }
+
+.fuel-panel {
+  position: fixed; z-index: 40; top: calc(var(--topbar-height) + var(--space-2)); right: var(--gutter);
+  width: min(34rem, calc(100vw - 2 * var(--gutter))); max-height: calc(100dvh - var(--topbar-height) - var(--space-5)); overflow: auto;
+  padding: var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-3);
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font-size: var(--fs-sm);
+}
+.fuel-panel h2 { margin: 0 0 var(--space-2); font-size: var(--fs-lg); }
+.fuel-headline { margin: 0 0 var(--space-2); }
+.fuel-facts { margin: 0 0 var(--space-3); color: var(--muted); }
+.fuel-models { display: grid; gap: var(--space-3); margin: 0 0 var(--space-3); padding: 0; list-style: none; }
+.fuel-model { padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-left: 4px solid var(--state-ink); border-radius: var(--radius-2); background: var(--surface-raised); }
+.fuel-model-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.fuel-model-head strong { overflow-wrap: anywhere; }
+.fuel-model-state { flex: none; color: var(--state-ink); font-size: var(--fs-xs); font-weight: 600; }
+.fuel-note { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
+
+/* ---------- Number rows, shared by the panel and the model cards ---------- */
+.meter-row { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
+.meter-title { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.meter-bar { display: block; height: 0.4rem; overflow: hidden; border-radius: var(--radius-pill); background: var(--line); }
+.meter-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.meter-text { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+
+/* ---------- Warnings and the takeover banner ---------- */
+.takeover-banner { --state-ink: var(--accent); --state-bg: var(--accent-soft); }
+.takeover-banner:not(:empty), .fuel-warning {
+  display: flex; align-items: center; gap: var(--space-3);
+  margin-top: var(--space-3); padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--state-ink); border-left-width: 5px; border-radius: var(--radius-2);
+  background: var(--state-bg); color: var(--ink); font-size: var(--fs-sm);
+}
+.takeover-banner > .meter-icon, .fuel-warning > .meter-icon { color: var(--state-ink); width: 1.4em; height: 1.4em; }
+.takeover-banner p, .fuel-warning p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.takeover-banner .text-button, .fuel-warning .text-button { flex: none; color: var(--ink); }
+.fuel-warnings { display: grid; }
+
+/* ---------- Context meter ---------- */
+.context-mount { margin: var(--space-3) 0 var(--space-4); }
+.context-meter { color: var(--ink); font-size: var(--fs-sm); }
+.context-line { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+.context-line .meter-icon { color: var(--state-ink); }
+.context-bar { display: block; height: 0.4rem; margin-top: var(--space-2); overflow: hidden; border-radius: var(--radius-pill); background: var(--line); }
+.context-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--state-ink, var(--muted)); }
+.context-detail { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
+.context-detail:empty, .context-alert:empty { margin: 0; }
+.context-meter[data-state="idle"] .context-bar { display: none; }
+.context-alert { margin: var(--space-2) 0 0; color: var(--state-ink); font-weight: 600; }
+
+/* ---------- "Answered by" chip ---------- */
+.route-slot { margin: var(--space-3) 0; }
+.route-slot:empty { margin: 0; }
+.route-chip { max-width: 100%; }
+.route-chip > summary {
+  display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%;
+  min-height: var(--target); padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-pill);
+  background: var(--accent-soft); color: var(--ink); font-size: var(--fs-xs); list-style: none; cursor: pointer;
+}
+.route-chip > summary::-webkit-details-marker { display: none; }
+.route-chip > summary::after { content: "▾"; color: var(--muted); }
+.route-chip[open] > summary::after { content: "▴"; }
+.route-chip > summary:hover { border-color: var(--accent); }
+.route-chip > summary span { overflow-wrap: anywhere; }
+.route-detail {
+  max-width: var(--measure); margin-top: var(--space-2); padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line); border-radius: var(--radius-2); background: var(--surface-raised); font-size: var(--fs-sm);
+}
+.route-detail p { margin: 0 0 var(--space-2); }
+.route-label { margin: var(--space-3) 0 var(--space-1); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.route-attempts { margin: 0 0 var(--space-2); padding-left: var(--space-5); }
+.route-attempts li { margin-bottom: var(--space-1); overflow-wrap: anywhere; }
+.route-attempts small { display: block; color: var(--muted); font-size: var(--fs-xs); }
+
+/* ---------- A request nothing could answer ---------- */
+.unavailable-sentence { margin: 0 0 var(--space-3); color: var(--ink); }
+.unavailable-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.unavailable-result { margin: var(--space-3) 0 0; color: var(--ink); }
+.unavailable-result:empty { margin: 0; }
+.unavailable-actions [aria-disabled="true"] { opacity: 0.65; cursor: not-allowed; }
+.model-line { margin-right: auto; color: var(--muted); font-size: var(--fs-sm); }
+
+html[data-motion="full"] {
+  & .fuel-gauge > span, & .meter-bar > span, & .context-bar > span { transition: width var(--dur-slow) var(--ease-out); }
+  & .takeover-banner:not(:empty), & .fuel-warning, & .fuel-panel:not([hidden]) { animation: meter-arrive var(--dur-slow) var(--ease-out) both; }
+}
+@keyframes meter-arrive { from { opacity: 0; transform: translateY(-0.5rem); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 679px) {
+  .fuel-gauge, .fuel-left, .fuel-extra { display: none; }
+  .fuel-button { padding-inline: var(--space-2); }
+  .fuel-panel { right: var(--space-4); width: calc(100vw - 2 * var(--space-4)); }
+  .takeover-banner:not(:empty), .fuel-warning { flex-wrap: wrap; }
+}
+
+/* On the narrowest phones the tools do not fit in one row, so the meter takes a second. */
+@media (max-width: 359px) {
+  .topbar, .topbar-tools { flex-wrap: wrap; }
+  .fuel-meter { order: 9; margin-left: auto; }
+}

@@ -54,6 +54,7 @@ const server = createServer(async (request, response) => {
   requests.push({ method: request.method, path: url.pathname, body });
   const send = value => response.end(JSON.stringify(value));
   if (url.pathname === '/api/state') return send(state);
+  if (url.pathname === '/api/models') return send({ models: [{ id: 'groq-120b', name: 'groq-120b', provider: 'groq', provider_label: 'Groq', model: 'openai/gpt-oss-120b', origin: 'bundled', location: 'cloud', enabled: true, state: 'ready', state_reason: null, cooldown_until: null, context_window: 131072, quality: { score: 0.8, basis: 'estimate', samples: 0 } }], preference: 'quality', last_refresh: null });
   if (url.pathname === '/api/history') return send({ entries: [] });
   if (url.pathname === '/api/progress') return send({ topics: [{ topic: 'Testing concepts', correct: 2, incorrect: 1, close: 1, attempts: 4 }], recent: [{ topic: 'Testing concepts', question: 'How does an integration test differ?', status: 'incorrect' }, { topic: 'Testing concepts', question: 'What is isolation?', status: 'correct' }] });
   if (url.pathname === '/api/quiz') {
@@ -112,7 +113,7 @@ try {
     await page.screenshot({ path: path.join(evidence, name), fullPage: true });
   };
   await page.goto(url);
-  await page.getByText('Groq key ready', { exact: true }).waitFor();
+  await page.getByText('1 model ready', { exact: true }).waitFor();
   assert.equal(await page.title(), 'Home | Study Coach');
   await capture('desktop-workspace.png');
   await page.locator('#question').fill('Quiz me on unit tests');
@@ -197,9 +198,12 @@ try {
   await page.locator('#quiz-answer-help').getByText('Type the missing word or phrase.', { exact: true }).waitFor();
   check('Reveal, next, summary, restart, multiple choice, custom count30, fill blank and review list');
   await page.locator('.nav-item[data-page="settings"]').click();
-  assert.equal(await page.locator('.connection-row').count(), 3);
-  assert.equal(await page.locator('.provider-option').count(), 6);
-  await page.getByRole('button', { name: 'Ollama Run on this computer' }).click();
+  assert.equal(await page.locator('#connection-name').isVisible(), false, 'The custom form is collapsed under Advanced.');
+  await page.locator('#advanced-models > summary').click();
+  assert.equal(await page.locator('.connection-row').count(), 0);
+  assert.equal(await page.locator('#connection-provider option').count(), 6);
+  await page.locator('#show-add-connection').click();
+  await page.locator('#connection-provider').selectOption('ollama');
   assert.equal(await page.locator('#connection-endpoint').inputValue(), 'http://127.0.0.1:11434/v1/chat/completions');
   await page.locator('#connection-name').fill('My local study model');
   await page.locator('#connection-model').fill('local-study-model');
@@ -210,14 +214,13 @@ try {
   assert.equal(await page.locator('#connection-name').inputValue(), 'My local study model');
   failConnection = false;
   await page.locator('#add-connection').click();
-  await page.getByRole('button', { name: 'Use local-study-model', exact: true }).click();
-  await page.getByText('Ollama configured', { exact: true }).waitFor();
+  await page.locator('.connection-row').filter({ hasText: 'My local study model' }).waitFor();
   await capture('connections-directory.png');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Remove My local study model', exact: true }).click();
   await page.getByText('Connection removed.', { exact: true }).waitFor();
-  assert.equal(await page.locator('.connection-row').count(), 3);
-  check('Provider catalog, local preset, recoverable add error, add/select/delete connection');
+  assert.equal(await page.locator('.connection-row').count(), 0);
+  check('Provider catalog, local preset, recoverable add error, add/delete connection under Advanced');
   await page.locator('.nav-item[data-page="notes"]').click();
   await page.locator('#note-file').setInputFiles({ name: 'testing.png', mimeType: 'image/png', buffer: Buffer.from('UI import fixture, not a real image') });
   await page.waitForFunction(() => document.getElementById('note-title').value === 'Screenshot study notes');

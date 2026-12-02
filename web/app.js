@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const app = { state: null, page: 'study', answer: null, quiz: null, busy: false, closing: false, closed: false };
 const pages = ['study', 'tutor', 'quiz', 'materials', 'notes', 'history', 'settings'];
-const labels = { study: 'Home', tutor: 'Tutor chat', quiz: 'Practice test', materials: 'Study materials', notes: 'My notes', history: 'Past questions', settings: 'Connections' };
+const labels = { study: 'Home', tutor: 'Tutor chat', quiz: 'Practice test', materials: 'Study materials', notes: 'My notes', history: 'Past questions', settings: 'Models' };
 const byteLength = text => new TextEncoder().encode(text).length;
 
 function element(tag, text, className) {
@@ -17,6 +17,12 @@ function message(id, text, error = false) {
   node.className = error ? 'notice error' : 'success-message';
   node.hidden = !text;
 }
+// An error from the service. When no model could answer (HTTP 503) the page shows the
+// panel with buttons that fit the reason; every other error stays a line of text.
+function showFailure(id, error, retry) {
+  if (error.status === 503 && window.renderUnavailable) window.renderUnavailable($(id), error, retry);
+  else message(id, error.message, true);
+}
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (options.method && options.method !== 'GET') headers['X-Coach-Token'] = app.state?.csrf_token || '';
@@ -28,22 +34,21 @@ async function api(path, options = {}) {
   catch { throw new Error('The local app returned an unreadable response. Restart the app and try again.'); }
   if (!response.ok) {
     let detail = data.error || `The request could not be completed (${response.status}).`;
-    if (/HTTP 429/.test(detail)) detail += ' Wait for your quota to reset, shorten your notes, or choose another provider with a key in Connections.';
-    else if (/HTTP (401|403)/.test(detail)) detail += ' Check your key and model access in your provider console, then save a replacement key in Connections.';
-    else if (/timed out/i.test(detail)) detail += ' Try again when your connection is stable, or choose another connected model.';
-    throw new Error(detail);
+    if (/HTTP 429/.test(detail)) detail += ' Wait for your quota to reset, shorten your notes, or add another free model in Models.';
+    else if (/HTTP (401|403)/.test(detail)) detail += ' Check your key and model access in your provider console, then save a replacement key in Models.';
+    else if (/timed out/i.test(detail)) detail += ' Try again when your connection is stable, or add another model in Models.';
+    const failure = new Error(detail);
+    failure.status = response.status;
+    failure.reason = typeof data.reason === 'string' ? data.reason : null;
+    failure.nextReadyAt = Number.isFinite(data.next_ready_at) ? data.next_ready_at : null;
+    throw failure;
   }
   return data;
 }
 function profileId(profile) { return profile.id || profile.name; }
-function selectedProfile() { return app.state?.profiles.find(p => profileId(p) === $('profile').value); }
 function providerLabel(profile) { return profile?.provider_label || ({ groq: 'Groq', nvidia: 'NVIDIA' })[profile?.provider] || 'Custom'; }
 function hasKey(profile) { return Boolean(profile && (profile.key_configured || profile.requires_key === false || app.state?.keys[profile.provider])); }
-function setConnection() {
-  const profile = selectedProfile();
-  $('connection-status').textContent = hasKey(profile) ? `${providerLabel(profile)} ${profile.requires_key === false ? 'configured' : 'key ready'}` : 'Connection needed';
-  $('setup-notice').hidden = hasKey(profile);
-}
+function setConnection() { window.updateModelStatus?.(); }
 function renderSources() {
   const sources = app.state.sources;
   $('note-count').textContent = sources.length;
@@ -78,6 +83,7 @@ function renderSources() {
     $('note-list').append(detail);
   }
   renderSourcePickers();
+  window.sourcesChanged?.();
 }
 
 const sourcePickerState = new Map();
@@ -142,14 +148,6 @@ function renderState(state) {
   app.state = state;
   window.renderHomeGuide?.(state.guide_visible ?? true);
   window.renderTutorState?.(state);
-  const selection = state.selected_profile || 'groq-120b';
-  $('profile').replaceChildren();
-  for (const profile of state.profiles) {
-    const option = element('option', `${providerLabel(profile)} · ${profile.model}`);
-    option.value = profileId(profile);
-    $('profile').append(option);
-  }
-  $('profile').value = selection;
   $('groq-key-state').textContent = state.keys.groq ? 'Saved' : 'Not set';
   $('nvidia-key-state').textContent = state.keys.nvidia ? 'Saved' : 'Not set';
   $('key-location').textContent = `Saved in ${state.data_dir} as .env. Access is limited to your local account where supported.`;
@@ -157,6 +155,7 @@ function renderState(state) {
   renderSources();
   setConnection();
   renderConnections();
+  window.afterStateRendered?.(state);
 }
 async function navigate(page, focus = true, historyMode = 'push') {
   if (app.closing || app.closed) return;
@@ -185,72 +184,45 @@ async function navigate(page, focus = true, historyMode = 'push') {
     heading.focus({preventScroll: true});
     if (previous !== page) window.scrollTo({top: 0, behavior: 'instant'});
   }
+  if (page === 'settings') window.openModelsPage?.();
   if (page === 'history') await loadHistory();
   if (page === 'materials') await window.loadMaterials?.();
   if (page === 'quiz') await loadQuizProgress();
 }
 
+// The services you added yourself, so one can be removed. Choosing a model is the
+// Conductor's job; nothing here selects one.
 function renderConnections() {
   const list = $('connection-list');
   list.replaceChildren();
-  for (const profile of app.state.profiles) {
+  const saved = app.state.profiles.filter(profile => profileId(profile).startsWith('custom-'));
+  if (!saved.length) list.append(element('p', 'You have not added another service yet.', 'muted'));
+  for (const profile of saved) {
     const id = profileId(profile);
-    const active = id === app.state.selected_profile;
-    const row = element('article', null, `connection-row${active ? ' selected' : ''}`);
-    const mark = element('span', providerLabel(profile).slice(0, 1), 'provider-mark');
-    mark.setAttribute('aria-hidden', 'true');
+    const row = element('article', null, 'connection-row');
     const details = element('div', null, 'connection-details');
-    details.append(element('h3', profile.provider === 'openai-compatible' ? profile.name || profile.model : profile.model));
-    details.append(element('p', `${providerLabel(profile)} · ${profile.model}`));
+    details.append(element('h3', profile.name || profile.model), element('p', `${providerLabel(profile)} · ${profile.model}`));
     if (profile.endpoint) details.append(element('small', profile.endpoint));
-    const state = element('span', active ? 'Selected' : hasKey(profile) ? 'Configured' : 'Key needed', `connection-state${hasKey(profile) ? ' ready' : ''}`);
-    const actions = element('div', null, 'connection-row-actions');
-    const use = element('button', active ? 'Selected' : 'Use model', 'text-button');
-    use.type = 'button';
-    use.disabled = active;
-    use.setAttribute('aria-label', active ? `${profile.model} selected` : `Use ${profile.model}`);
-    use.addEventListener('click', async () => {
-      use.disabled = true;
-      message('connection-action-message', '');
+    const remove = element('button', 'Remove', 'text-button danger-button');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${profile.name || profile.model}`);
+    remove.addEventListener('click', async () => {
+      if (!window.confirm(`Remove “${profile.name || profile.model}” and its saved key from this computer?`)) return;
+      remove.disabled = true;
       try {
-        renderState(await api('/api/settings', { method: 'POST', body: JSON.stringify({ profile: id }) }));
-        message('connection-action-message', 'Study model selected.');
-      } catch (error) { message('connection-action-message', error.message, true); use.disabled = false; }
+        renderState(await api(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+        message('connection-action-message', 'Connection removed.');
+      } catch (error) { message('connection-action-message', error.message, true); remove.disabled = false; }
     });
-    actions.append(use);
-    if (id.startsWith('custom-')) {
-      const remove = element('button', 'Remove', 'text-button danger-button');
-      remove.type = 'button';
-      remove.setAttribute('aria-label', `Remove ${profile.name || profile.model}`);
-      remove.addEventListener('click', async () => {
-        if (!window.confirm(`Remove “${profile.name || profile.model}” and its saved key from this computer?`)) return;
-        remove.disabled = true;
-        try {
-          renderState(await api(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }));
-          message('connection-action-message', 'Connection removed.');
-        } catch (error) { message('connection-action-message', error.message, true); remove.disabled = false; }
-      });
-      actions.append(remove);
-    }
-    row.append(mark, details, state, actions);
+    row.append(details, remove);
     list.append(row);
   }
   const previousProvider = $('connection-provider').value;
   $('connection-provider').replaceChildren();
-  $('provider-list').replaceChildren();
   for (const provider of app.state.providers || []) {
     const option = element('option', provider.label);
     option.value = provider.id;
     $('connection-provider').append(option);
-    const button = element('button', null, 'provider-option');
-    button.type = 'button';
-    button.append(element('strong', provider.label), element('span', provider.requires_key === false ? 'Run on this computer' : provider.id === 'custom' ? 'Your compatible endpoint' : 'Use your provider account'));
-    button.addEventListener('click', () => {
-      $('connection-provider').value = provider.id;
-      applyProviderPreset();
-      showConnectionForm(true);
-    });
-    $('provider-list').append(button);
   }
   if ([...$('connection-provider').options].some(option => option.value === previousProvider)) $('connection-provider').value = previousProvider;
 }
@@ -293,7 +265,6 @@ async function startQuiz(topic) {
   message('quiz-error', '');
   if (!topic.trim()) { message('quiz-error', 'Choose a topic for your practice test.', true); $('quiz-topic').focus(); return; }
   if (byteLength(topic) > 4000) { message('quiz-error', 'Keep your topic within 4,000 bytes.', true); return; }
-  if (!hasKey(selectedProfile())) { message('quiz-error', 'Choose a configured model in Connections before starting a test.', true); return; }
   if (!app.state.sources.length) { message('quiz-error', 'Add some notes before starting a test.', true); return; }
   let sourceScope;
   try { sourceScope = sourceSelectionRequest('quiz'); }
@@ -307,14 +278,16 @@ async function startQuiz(topic) {
   $('quiz-loading').hidden = false;
   $('quiz-summary').hidden = true;
   try {
-    const session = await api('/api/quiz', { method: 'POST', body: JSON.stringify({ topic: topic.trim(), profile: $('profile').value, count, type, instructions, ...sourceScope }) });
+    const session = await api('/api/quiz', { method: 'POST', body: JSON.stringify({ topic: topic.trim(), count, type, instructions, ...sourceScope }) });
     if (!session.id || !Array.isArray(session.questions) || !session.questions.length || session.questions.some(question => !question.id || typeof question.question !== 'string')) throw new Error('The model did not return a usable test. Try another topic.');
     app.quiz = { session, index: 0, results: [] };
     $('quiz-setup').hidden = true;
-    $('quiz-model').textContent = `${session.model || selectedProfile()?.model || ''} · Feedback checks your answer against the notes. Review the source passages when in doubt.`;
+    $('quiz-model').textContent = 'Feedback checks your answer against the notes. Review the source passages when in doubt.';
+    window.showRouteChip?.('quiz-route', session.route);
+    window.afterModelCall?.(session.route);
     document.body.classList.add('exam-mode');
     renderQuizQuestion();
-  } catch (error) { message('quiz-error', error.message, true); }
+  } catch (error) { showFailure('quiz-error', error, () => startQuiz(topic)); }
   finally { $('quiz-loading').hidden = true; setQuizBusy(false); }
 }
 
@@ -349,6 +322,7 @@ function renderQuizQuestion() {
   });
   $('quiz-answer').disabled = false;
   $('quiz-feedback').hidden = true;
+  $('quiz-feedback-route').replaceChildren();
   $('quiz-solution').hidden = true;
   $('quiz-solution-text').textContent = '';
   $('quiz-citations').replaceChildren();
@@ -404,7 +378,9 @@ async function submitQuizAnswer(reveal = false) {
   try {
     const result = await api(reveal ? '/api/quiz/solution' : '/api/quiz/grade', { method: 'POST', body: JSON.stringify({ quiz_id: app.quiz.session.id, question_id: app.quiz.session.questions[app.quiz.index].id, ...(reveal ? {} : { answer }) }) });
     renderQuizFeedback(result);
-  } catch (error) { message('quiz-error', error.message, true); }
+    window.showRouteChip?.('quiz-feedback-route', result.route);
+    window.afterModelCall?.(result.route);
+  } catch (error) { showFailure('quiz-error', error, () => submitQuizAnswer(reveal)); }
   finally { $('quiz-checking').hidden = true; setQuizBusy(false); }
 }
 
@@ -523,7 +499,8 @@ function showAnswer(result) {
     }
   }
   const latency = Number.isFinite(result.latency_ms) ? `${(result.latency_ms / 1000).toFixed(2)} s` : '';
-  $('answer-meta').textContent = [result.model, latency].filter(Boolean).join(' · ');
+  window.showRouteChip?.('answer-route', result.route);
+  $('answer-meta').textContent = [result.route ? '' : result.model, latency].filter(Boolean).join(' · ');
 }
 async function loadHistory() {
   const list = $('history-list');
@@ -557,7 +534,6 @@ document.querySelectorAll('[data-question]').forEach(button => button.addEventLi
   $('question').value = button.dataset.question;
   $('question').focus();
 }));
-$('profile').addEventListener('change', setConnection);
 $('quick-quiz').addEventListener('click', async () => {
   await navigate('quiz');
   if (!app.quiz) $('quiz-topic').focus();
@@ -624,7 +600,7 @@ $('add-connection-form').addEventListener('submit', async event => {
     $('add-connection-form').reset();
     renderState(state);
     showConnectionForm(false);
-    message('connection-action-message', 'Connection saved. Choose Use model to study with it. Provider access is checked when you ask.');
+    message('connection-action-message', 'Service saved. Study Coach will use it when it is the best model that is ready. Access is checked when you ask.');
   } catch (error) { message('add-connection-message', error.message, true); }
   finally { $('add-connection').disabled = false; }
 });
@@ -635,7 +611,6 @@ $('question-form').addEventListener('submit', async event => {
   if (!question) { message('answer-error', 'Write a question first, or choose one of the suggestions.', true); $('question').focus(); return; }
   if (byteLength(question) > 4000) { message('answer-error', 'Keep your question within 4,000 bytes. Try asking about one idea at a time.', true); return; }
   if (quizIntent(question)) { await startQuiz(question); return; }
-  if (!hasKey(selectedProfile())) { message('answer-error', 'Add a key for your selected model in Connections, then try again.', true); return; }
   app.busy = true;
   $('ask-button').disabled = true;
   $('ask-button').textContent = 'Reading your notes…';
@@ -645,9 +620,10 @@ $('question-form').addEventListener('submit', async event => {
   $('answer-empty').hidden = true;
   message('answer-error', '');
   try {
-    const result = await api('/api/answer', { method: 'POST', body: JSON.stringify({ question, profile: $('profile').value }) });
+    const result = await api('/api/answer', { method: 'POST', body: JSON.stringify({ question }) });
     showAnswer(result);
-  } catch (error) { message('answer-error', error.message, true); }
+    window.afterModelCall?.(result.route);
+  } catch (error) { showFailure('answer-error', error, () => $('question-form').requestSubmit()); }
   finally {
     app.busy = false;
     $('ask-button').disabled = false;
@@ -661,9 +637,10 @@ $('question').addEventListener('keydown', event => {
 });
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const payload = { profile: $('profile').value };
+  const payload = {};
   if ($('groq-key').value.trim()) payload.groq_api_key = $('groq-key').value.trim();
   if ($('nvidia-key').value.trim()) payload.nvidia_api_key = $('nvidia-key').value.trim();
+  if (!Object.keys(payload).length) { message('settings-message', 'Paste a key first, then save it.', true); return; }
   $('save-settings').disabled = true;
   message('settings-message', '');
   try {
@@ -671,7 +648,7 @@ $('settings-form').addEventListener('submit', async event => {
     $('groq-key').value = '';
     $('nvidia-key').value = '';
     renderState(state);
-    message('settings-message', 'Connection saved locally. Try a question in Study. Provider access is checked when you ask.');
+    message('settings-message', 'Keys saved on this computer. Choose Refresh free models to look for what they unlock.');
   } catch (error) { message('settings-message', error.message, true); }
   finally { $('save-settings').disabled = false; }
 });
@@ -743,7 +720,7 @@ async function closeApp() {
   const hasUnsavedNotes = $('note-title').value.trim() || $('note-text').value.trim();
   const hasUnsavedConnections = $('groq-key').value.trim() || $('nvidia-key').value.trim()
     || $('connection-name').value.trim() || $('connection-model').value.trim() || $('connection-key').value.trim()
-    || (app.state && $('profile').value !== app.state.selected_profile);
+    || $('wizard-key').value.trim();
   if ((hasUnsavedNotes || hasUnsavedConnections) && !window.confirm('Close Study Coach? Unsaved notes or connection edits will be lost. Saved data stays on this computer.')) return;
   app.closing = true;
   $('close-app').disabled = true;
@@ -754,6 +731,7 @@ async function closeApp() {
   $('shutdown-message').textContent = app.busy
     ? 'The current answer will finish before the local app stops. Keep this tab open until closing is confirmed.'
     : 'Stopping the local app. Your saved data stays on this computer.';
+  window.closeFuelPanel?.(false);
   document.querySelector('.app-shell').hidden = true;
   $('shutdown-screen').hidden = false;
   $('shutdown-screen').focus();

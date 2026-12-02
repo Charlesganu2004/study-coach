@@ -2,7 +2,8 @@
 
 // Material content is rendered from bounded JSON fields. Model output never
 // supplies markup; the diagram below is drawn with this app's own SVG nodes.
-const materials = { entries: [], selected: null, loading: false };
+// A route belongs to the answer that was just made, not to the saved material, so it is kept apart.
+const materials = { entries: [], selected: null, loading: false, routes: new Map() };
 const svgNamespace = 'http://www.w3.org/2000/svg';
 
 function svgElement(tag, attributes = {}, text) {
@@ -67,6 +68,7 @@ function renderMaterial(entry) {
   $('material-document').hidden = false;
   $('material-kind-label').textContent = entry.kind === 'flashcards' ? 'Flashcards / Active recall' : entry.kind === 'memory' ? 'Memory aids / Original acronyms and songs' : 'Study notes / Source grounded';
   $('material-document-title').textContent = entry.title;
+  window.showRouteChip?.('material-route', materials.routes.get(entry.id));
   $('material-content').replaceChildren();
   $('material-diagram').replaceChildren();
   $('material-citations').replaceChildren();
@@ -188,7 +190,6 @@ $('material-form').addEventListener('submit', async event => {
   if (app.busy || !app.state) return;
   const topic = $('material-topic').value.trim();
   if (!topic || byteLength(topic) > 4000) { message('material-message', 'Choose a topic within 4,000 bytes.', true); $('material-topic').focus(); return; }
-  if (!hasKey(selectedProfile())) { message('material-message', 'Choose a configured model in Connections before creating materials.', true); return; }
   if (!app.state.sources.length) { message('material-message', 'Add some source notes before creating materials.', true); return; }
   let sourceScope;
   try { sourceScope = sourceSelectionRequest('material'); }
@@ -198,15 +199,17 @@ $('material-form').addEventListener('submit', async event => {
   $('material-loading').hidden = false;
   message('material-message', '');
   try {
-    const entry = await api('/api/materials', { method: 'POST', body: JSON.stringify({ kind: $('material-kind').value, topic, profile: $('profile').value, style: $('material-kind').value === 'memory' ? $('memory-style').value : $('material-style').value, document_type: $('material-document-type').value.trim(), instructions: $('material-instructions').value.trim(), ...sourceScope }) });
+    const { route, ...entry } = await api('/api/materials', { method: 'POST', body: JSON.stringify({ kind: $('material-kind').value, topic, style: $('material-kind').value === 'memory' ? $('memory-style').value : $('material-style').value, document_type: $('material-document-type').value.trim(), instructions: $('material-instructions').value.trim(), ...sourceScope }) });
     if (!entry.id || typeof entry.title !== 'string') throw new Error('The model did not return usable materials. Try a narrower topic.');
+    materials.routes.set(entry.id, route);
     materials.entries = [...materials.entries.filter(item => item.id !== entry.id), entry];
     renderMaterialLibrary();
     renderMaterial(entry);
     $('material-document-title').focus({ preventScroll: true });
     $('material-document').scrollIntoView({ block: 'start' });
     message('material-message', 'Study material saved to your library.');
-  } catch (error) { message('material-message', error.message, true); }
+    window.afterModelCall?.(route);
+  } catch (error) { showFailure('material-message', error, () => $('material-form').requestSubmit()); }
   finally { app.busy = false; $('generate-material').disabled = false; $('material-loading').hidden = true; }
 });
 $('refresh-materials').addEventListener('click', () => window.loadMaterials());
