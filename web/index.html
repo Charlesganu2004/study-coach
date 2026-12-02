@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <title>Study Coach</title>
+  <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/guide.css">
   <link rel="stylesheet" href="/tutor.css">
-  <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/meters.css">
   <link rel="stylesheet" href="/models.css">
+  <script src="/navigation.js"></script>
   <script src="/guide.js" defer></script>
   <script src="/app.js" defer></script>
-  <script src="/navigation.js" defer></script>
   <script src="/tutor.js" defer></script>
   <script src="/materials.js" defer></script>
   <script src="/meters.js" defer></script>
@@ -43,7 +43,7 @@
         <span class="workspace-breadcrumb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 3h8v11H4zM4 6V4h6l2 2"/></svg><span id="page-label">Home</span></span>
         <div class="topbar-tools">
           <button id="open-navigator" type="button" aria-label="Find a page" aria-haspopup="dialog" aria-controls="workspace-navigator"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Find a page</span><kbd id="navigator-shortcut">Ctrl K</kbd></button>
-          <button id="motion-toggle" class="motion-toggle" type="button" aria-pressed="false">Motion on</button><span id="connection-status" class="connection">Connecting…</span><button id="close-app" class="close-app" type="button" aria-label="Close Study Coach" title="Close Study Coach"><span aria-hidden="true">×</span></button>
+          <div id="fuel-meter" class="fuel-meter" aria-live="polite"></div><label class="pref"><span class="pref-label">Theme</span><select id="theme-select" aria-label="Colour theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label class="pref"><span class="pref-label">Motion</span><select id="motion-select" aria-label="Motion"><option value="full">Full</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label><button id="motion-toggle" class="legacy-motion" type="button" hidden tabindex="-1" aria-hidden="true"></button><span id="connection-status" class="connection">Connecting…</span><button id="close-app" class="close-app" type="button" aria-label="Close Study Coach" title="Close Study Coach"><span aria-hidden="true">×</span></button>
         </div>
       </header>
       <div id="global-error" class="notice error" role="alert" hidden></div>
@@ -127,6 +127,8 @@
               <div class="question-footer"><span id="question-help">Answers use your saved notes.</span><button id="ask-button" class="button" type="submit">Ask Study Coach <span aria-hidden="true">↗</span></button></div>
             </form>
             <div class="suggestions" aria-label="Try a question"><span>Try</span><button data-question="How are precision and recall different?">Compare two ideas</button><button id="quick-quiz" type="button">Start a practice test</button><button data-question="What should I do when precision has a zero denominator?">Work through an edge case</button></div>
+            </div>
+            <div class="answer-column">
             <div id="answer-loading" class="loading-state" role="status" hidden><span class="spinner" aria-hidden="true"></span><div><strong>Reading your notes…</strong><p>Some models take a little longer. Keep this window open.</p></div></div>
             <div id="answer-error" class="notice error" role="alert" hidden></div>
             <article id="answer-card" class="answer-card" aria-labelledby="answer-heading" hidden><div class="answer-top"><h2 id="answer-heading">Your answer</h2><span id="answer-status" class="pill"></span></div><div id="answer-text" class="answer-text"></div><div id="citations" class="citations"></div><footer class="answer-meta"><span id="answer-meta"></span><button id="copy-answer" class="text-button" type="button">Copy answer</button></footer></article>

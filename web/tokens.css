@@ -1,1 +1,179 @@
-/* Design tokens: colours, type scale, spacing and motion shared by every page. */
+/* Design tokens: colours, type scale, spacing and motion shared by every page.
+   Dark is the default. The system theme applies unless data-theme="light" or "dark" is set on <html>. */
+
+:root {
+  /* Type: linear from the 390 px value to the 5120 px value, never zoomed. */
+  --font-body: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --fs-xs:   clamp(0.75rem,  0.739rem + 0.0423vw, 0.875rem);
+  --fs-sm:   clamp(0.875rem, 0.864rem + 0.0423vw, 1rem);
+  --fs-base: clamp(1rem,     0.979rem + 0.0846vw, 1.25rem);
+  --fs-lg:   clamp(1.125rem, 1.094rem + 0.1268vw, 1.5rem);
+  --fs-h3:   clamp(1.25rem,  1.199rem + 0.2114vw, 1.875rem);
+  --fs-h2:   clamp(1.625rem, 1.533rem + 0.3805vw, 2.75rem);
+  --fs-h1:   clamp(2.125rem, 1.5rem + 2.4vw, 5rem);
+  --fs-hero: clamp(2.5rem, 1.2rem + 3.4vw, 5rem);
+  --measure: 66ch;
+  --radius: var(--radius-3);
+  --small-radius: var(--radius-2);
+
+  /* Spacing, one scale. */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --gap: clamp(1rem, 0.5rem + 1vw, 2rem);
+
+  /* Radius, one scale. */
+  --radius-1: 6px;
+  --radius-2: 10px;
+  --radius-3: 16px;
+  --radius-4: 24px;
+  --radius-pill: 999px;
+
+  /* Layout: the container is the width of the content beside the sidebar. */
+  --gutter: clamp(1rem, 0.6rem + 2.4vw, 3rem);
+  --container: 90rem;
+  --sidebar: clamp(13.75rem, 12rem + 3vw, 20rem);
+  --topbar-height: clamp(3.75rem, 3.2rem + 1vw, 5rem);
+
+  /* Targets: 24 px is the floor, 44 px on touch screens and phones. */
+  --target: 2.25rem;
+  --target-min: 24px;
+
+  /* Motion. */
+  --dur-fast: 0.12s;
+  --dur: 0.2s;
+  --dur-slow: 0.5s;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Dark palette. */
+  color-scheme: dark;
+  --paper: #0a1115;
+  --surface: #132126;
+  --surface-raised: #172c34;
+  --surface-deep: #0e1d24;
+  --surface-glass: #0e1a20f2;
+  --ink: #f0f6f2;
+  --muted: #a9bec1;
+  --accent: #92e4d4;
+  --accent-fill: #92e4d4;
+  --accent-fill-hover: #b4efe3;
+  --on-accent: #082322;
+  --accent-soft: #193b3d;
+  --accent-wash: #92e4d40d;
+  --line: #31494d;
+  --line-strong: #688e92;
+  --focus: #92e4d4;
+  --error: #ffb9a4;
+  --error-bg: #351e19;
+  --correct: #9be4b2;
+  --correct-bg: #102e20;
+  --close: #f4d88b;
+  --close-bg: #342c16;
+  --incorrect: #ffb2a8;
+  --incorrect-bg: #382026;
+  --shadow: 0 24px 64px #0003;
+  --button-edge: #3c8175;
+  --canvas-rgb: 146, 228, 212;
+  --canvas-opacity: 0.65;
+  --ambient-a: #55b5b3;
+  --ambient-b: #92e4d4;
+  --ambient-opacity: 0.11;
+  --art-filter: none;
+
+  /* The Home panel stays deep teal in both themes: the artwork is drawn for it. */
+  --hero-base: #132229;
+  --hero-bg: linear-gradient(125deg, #192a33, #122129 58%, #142d31);
+  --hero-line: #416067;
+  --hero-ink: #f0f6f2;
+  --hero-muted: #b4c8ca;
+  --hero-accent: #92e4d4;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --paper: #eef4f2;
+    --surface: #ffffff;
+    --surface-raised: #f6faf9;
+    --surface-deep: #ffffff;
+    --surface-glass: #f6faf9f2;
+    --ink: #0f2a2b;
+    --muted: #46605f;
+    --accent: #0a6358;
+    --accent-fill: #0a6358;
+    --accent-fill-hover: #084f46;
+    --on-accent: #ffffff;
+    --accent-soft: #d6ebe6;
+    --accent-wash: #0a63580d;
+    --line: #c3d3cf;
+    --line-strong: #6b8a86;
+    --focus: #0a6358;
+    --error: #9b2c17;
+    --error-bg: #fdeee9;
+    --correct: #14663a;
+    --correct-bg: #e6f5ec;
+    --close: #7a5200;
+    --close-bg: #fbf1d6;
+    --incorrect: #a02a1e;
+    --incorrect-bg: #fdeceb;
+    --shadow: 0 18px 48px #0f2a2b1f;
+    --button-edge: #063a34;
+    --canvas-rgb: 10, 99, 88;
+    --canvas-opacity: 0.5;
+    --ambient-a: #7fcfc4;
+    --ambient-b: #b6e3d6;
+    --ambient-opacity: 0.35;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --paper: #eef4f2;
+  --surface: #ffffff;
+  --surface-raised: #f6faf9;
+  --surface-deep: #ffffff;
+  --surface-glass: #f6faf9f2;
+  --ink: #0f2a2b;
+  --muted: #46605f;
+  --accent: #0a6358;
+  --accent-fill: #0a6358;
+  --accent-fill-hover: #084f46;
+  --on-accent: #ffffff;
+  --accent-soft: #d6ebe6;
+  --accent-wash: #0a63580d;
+  --line: #c3d3cf;
+  --line-strong: #6b8a86;
+  --focus: #0a6358;
+  --error: #9b2c17;
+  --error-bg: #fdeee9;
+  --correct: #14663a;
+  --correct-bg: #e6f5ec;
+  --close: #7a5200;
+  --close-bg: #fbf1d6;
+  --incorrect: #a02a1e;
+  --incorrect-bg: #fdeceb;
+  --shadow: 0 18px 48px #0f2a2b1f;
+  --button-edge: #063a34;
+  --canvas-rgb: 10, 99, 88;
+  --canvas-opacity: 0.5;
+  --ambient-a: #7fcfc4;
+  --ambient-b: #b6e3d6;
+  --ambient-opacity: 0.35;
+}
+
+/* Wider screens get a wider container and more panes, never larger type. */
+@media (min-width: 2200px) { :root { --container: 115rem; } }
+@media (min-width: 3000px) { :root { --container: 150rem; } }
+@media (min-width: 4200px) { :root { --container: 200rem; } }
+
+@media (pointer: coarse), (max-width: 999px) {
+  :root { --target: 2.75rem; --target-min: 44px; }
+}
