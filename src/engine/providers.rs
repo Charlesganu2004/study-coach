@@ -241,6 +241,20 @@ fn header_count(meta: &HttpMeta, name: &str) -> Option<u64> {
     meta.header(name)?.trim().parse().ok()
 }
 
+/// The longest wait a header may ask for, in seconds: a week. A longer figure is a broken
+/// header, and it must never overflow a sum with the clock or rest a model for good.
+const MAX_HEADER_SECONDS: u64 = 7 * 86_400;
+
+/// A duration read from a header, rounded up and held to a week.
+fn header_seconds(seconds: f64) -> u64 {
+    (seconds.ceil().clamp(0.0, MAX_HEADER_SECONDS as f64)) as u64
+}
+
+/// A reset time read from a header, held to a week after `now`.
+fn bounded_reset(at: u64, now: u64) -> u64 {
+    at.min(now.saturating_add(MAX_HEADER_SECONDS))
+}
+
 /// `x-ratelimit-{limit,remaining,reset}-{suffix}` as one allowance, when any is present.
 fn duration_allowance(
     meta: &HttpMeta,
@@ -253,7 +267,7 @@ fn duration_allowance(
     let resets_at = meta
         .header(&format!("x-ratelimit-reset-{suffix}"))
         .and_then(parse_duration_seconds)
-        .map(|seconds| now + seconds.ceil() as u64);
+        .map(|seconds| now.saturating_add(header_seconds(seconds)));
     (limit.is_some() || remaining.is_some() || resets_at.is_some()).then_some(Allowance {
         window,
         limit,
@@ -269,7 +283,8 @@ fn duration_allowance(
 fn openrouter_allowance(meta: &HttpMeta, now: u64) -> Option<Allowance> {
     let limit = header_count(meta, "x-ratelimit-limit");
     let remaining = header_count(meta, "x-ratelimit-remaining");
-    let resets_at = header_count(meta, "x-ratelimit-reset").map(|millis| millis.div_ceil(1000));
+    let resets_at = header_count(meta, "x-ratelimit-reset")
+        .map(|millis| bounded_reset(millis.div_ceil(1000), now));
     if limit.is_none() && remaining.is_none() && resets_at.is_none() {
         return None;
     }
@@ -358,7 +373,7 @@ fn retry_after_header(meta: &HttpMeta) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
-    parse_duration_seconds(text).map(|seconds| seconds.ceil() as u64)
+    parse_duration_seconds(text).map(header_seconds)
 }
 
 /// Reads a refused or failed reply into a `Failure`, using the status, `retry-after`,
@@ -431,7 +446,8 @@ fn classify_limit(kind: ProviderKind, meta: &HttpMeta, info: &ErrorInfo, now: u6
     }
     let retry = retry_after_header(meta);
     let reset_seconds = if kind == ProviderKind::OpenRouter {
-        header_count(meta, "x-ratelimit-reset").map(|millis| millis.div_ceil(1000))
+        header_count(meta, "x-ratelimit-reset")
+            .map(|millis| bounded_reset(millis.div_ceil(1000), now))
     } else {
         None
     };
@@ -449,13 +465,13 @@ fn classify_limit(kind: ProviderKind, meta: &HttpMeta, info: &ErrorInfo, now: u6
         let from_headers = if groq_day_gone {
             meta.header("x-ratelimit-reset-requests")
                 .and_then(parse_duration_seconds)
-                .map(|seconds| now + seconds.ceil() as u64)
+                .map(|seconds| now.saturating_add(header_seconds(seconds)))
         } else {
             None
         };
         let resets_at = from_headers
             .or(reset_seconds)
-            .or_else(|| retry.map(|seconds| now + seconds))
+            .or_else(|| retry.map(|seconds| now.saturating_add(seconds)))
             .unwrap_or_else(|| next_daily_reset(kind, now));
         return Failure::QuotaExhausted {
             resets_at: Some(resets_at),
@@ -466,7 +482,7 @@ fn classify_limit(kind: ProviderKind, meta: &HttpMeta, info: &ErrorInfo, now: u6
         .or_else(|| {
             meta.header("x-ratelimit-reset-tokens")
                 .and_then(parse_duration_seconds)
-                .map(|seconds| seconds.ceil() as u64)
+                .map(header_seconds)
         });
     Failure::RateLimited {
         retry_after_seconds,
@@ -524,6 +540,42 @@ fn is_chat_id(id: &str) -> bool {
             .any(|word| NOT_CHAT_WORDS.contains(&word))
 }
 
+/// Ollama lists the models it forwards to ollama.com next to the ones it runs on this PC.
+/// Their ids end in "-cloud" and the entry names the remote host. They are not on this PC,
+/// so they are never listed as models of this PC.
+fn is_forwarded_by_ollama(id: &str, entry: &Value) -> bool {
+    let lower = id.to_ascii_lowercase();
+    lower.ends_with("-cloud")
+        || lower.ends_with(":cloud")
+        || entry.get("remote_host").is_some()
+        || entry.get("remote_model").is_some()
+}
+
+/// Gemini models the pricing page lists with a free tier, as read on `DOCS_CHECKED`. A
+/// model list does not say which models are free, so a refresh adds only these.
+/// Source: https://aistudio.google.com/docs/pricing
+const GEMINI_FREE_MODELS: [&str; 7] = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash-lite",
+];
+
+/// Whether a refresh may add a listed model on its own. OpenRouter marks its free models
+/// with a ":free" id, and Gemini's free models come from its pricing page; for Groq and
+/// NVIDIA the list is all the key can reach, and the learner is told it may cost money
+/// when billing is on for the key.
+pub fn free_to_add(kind: ProviderKind, id: &str) -> bool {
+    match kind {
+        ProviderKind::OpenRouter => id.ends_with(":free"),
+        ProviderKind::Gemini => GEMINI_FREE_MODELS.contains(&id),
+        _ => true,
+    }
+}
+
 fn context_of(entry: &Value) -> Option<u64> {
     // LM Studio: the window a loaded copy runs with beats the model's maximum.
     let loaded = entry
@@ -574,6 +626,7 @@ pub fn parse_model_list(kind: ProviderKind, body: &Value) -> Option<Vec<ListedMo
         if id.is_empty()
             || id.len() > 256
             || !is_chat_id(id)
+            || (kind == ProviderKind::Ollama && is_forwarded_by_ollama(id, entry))
             || kind_field.contains("embedding")
             || models.iter().any(|model| model.id == id)
         {
@@ -1560,6 +1613,111 @@ mod tests {
         assert_eq!(
             list(ProviderKind::Other, r#"["a","b"]"#),
             vec![model("a", None, None), model("b", None, None)]
+        );
+    }
+
+    #[test]
+    fn ollama_models_that_run_on_ollama_com_are_not_models_of_this_pc() {
+        let body = r#"{"models":[
+            {"name":"llama3.2:3b","model":"llama3.2:3b"},
+            {"name":"gpt-oss:120b-cloud","model":"gpt-oss:120b-cloud"},
+            {"name":"qwen3-coder:cloud","model":"qwen3-coder:cloud"},
+            {"name":"big:480b","model":"big:480b","remote_model":"big:480b","remote_host":"https://ollama.com:443"}
+        ]}"#;
+        let ids: Vec<String> = list(ProviderKind::Ollama, body)
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        assert_eq!(ids, ["llama3.2:3b"]);
+        // Other runtimes and services keep every model they list.
+        let kept = list(ProviderKind::LmStudio, body);
+        assert_eq!(kept.len(), 4);
+    }
+
+    #[test]
+    fn a_refresh_adds_only_models_a_provider_documents_as_free() {
+        assert!(free_to_add(ProviderKind::OpenRouter, "meta/x:free"));
+        assert!(!free_to_add(ProviderKind::OpenRouter, "meta/x"));
+        for id in GEMINI_FREE_MODELS {
+            assert!(free_to_add(ProviderKind::Gemini, id), "{id}");
+        }
+        for id in ["gemini-4-carbon", "gemini-3.1-pro-preview", "gemini-pro-x"] {
+            assert!(!free_to_add(ProviderKind::Gemini, id), "{id}");
+        }
+        assert!(free_to_add(ProviderKind::Groq, "openai/gpt-oss-120b"));
+    }
+
+    #[test]
+    fn a_huge_header_value_never_overflows_the_clock() {
+        // retry-after beyond any real wait is held to a week.
+        let failure = classify(
+            ProviderKind::Gemini,
+            429,
+            &[("retry-after", "99999999999999999999")],
+            r#"{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota_exceeded per day"}}"#,
+        );
+        assert_eq!(
+            failure,
+            Failure::QuotaExhausted {
+                resets_at: Some(1_000_000 + MAX_HEADER_SECONDS)
+            }
+        );
+        let limited = classify(
+            ProviderKind::Groq,
+            429,
+            &[("retry-after", "99999999999999999999")],
+            r#"{"error":{"message":"Rate limit reached on tokens per minute (TPM)"}}"#,
+        );
+        assert_eq!(
+            limited,
+            Failure::RateLimited {
+                retry_after_seconds: Some(MAX_HEADER_SECONDS)
+            }
+        );
+
+        // A reset header on a success is read with a sum that cannot wrap either.
+        let ok = meta(
+            200,
+            &[
+                ("x-ratelimit-reset-requests", "99999999999999999999s"),
+                ("x-ratelimit-remaining-requests", "5"),
+            ],
+        );
+        let snapshot = rate_limit_snapshot(ProviderKind::Groq, &ok, 1_000_000);
+        assert_eq!(
+            snapshot.requests[0].resets_at,
+            Some(1_000_000 + MAX_HEADER_SECONDS)
+        );
+        let late = rate_limit_snapshot(ProviderKind::Groq, &ok, u64::MAX - 10);
+        assert_eq!(late.requests[0].resets_at, Some(u64::MAX));
+
+        let daily = classify_failure(
+            ProviderKind::Groq,
+            &meta(
+                429,
+                &[
+                    ("x-ratelimit-remaining-requests", "0"),
+                    ("x-ratelimit-reset-requests", "99999999999999999999s"),
+                ],
+            ),
+            b"{}",
+            u64::MAX - 10,
+        );
+        assert_eq!(
+            daily,
+            Some(Failure::QuotaExhausted {
+                resets_at: Some(u64::MAX)
+            })
+        );
+
+        let router_reset = rate_limit_snapshot(
+            ProviderKind::OpenRouter,
+            &meta(200, &[("x-ratelimit-reset", "99999999999999999")]),
+            1_000_000,
+        );
+        assert_eq!(
+            router_reset.requests[0].resets_at,
+            Some(1_000_000 + MAX_HEADER_SECONDS)
         );
     }
 

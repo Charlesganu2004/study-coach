@@ -332,6 +332,12 @@ impl App {
         )
     }
 
+    /// How many times a model that timed out or hit a server error is asked again, from the
+    /// learner's setting. At most three.
+    pub(super) fn call_retries(&self) -> u32 {
+        self.settings["retries"].as_u64().unwrap_or(0).min(3) as u32
+    }
+
     /// The messages of a source-grounded request: the system prompt and the notes with the
     /// question. The size limit and the prompt text come from the core, unchanged.
     pub(super) fn grounded_messages(
@@ -397,6 +403,7 @@ impl App {
             temperature,
             max_tokens,
             timeout_seconds,
+            retries: self.call_retries(),
         };
         let guard = Guard {
             keys: &self.keys,

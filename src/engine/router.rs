@@ -20,6 +20,12 @@ const QUALITY_TOLERANCE: f64 = 0.05;
 const GOOD_ENOUGH: f64 = 0.5;
 /// The longest pacing wait that is simply taken, in milliseconds.
 const MAX_WAIT_MS: u64 = 8_000;
+/// The longest pause the Conductor will sit through before one call, in milliseconds: one
+/// minute-window. A model that must wait longer is passed over for this request, so one
+/// slow model cannot hold up everything else the app does.
+const MAX_SLEEP_MS: u64 = 60_000;
+/// The pause before the first and each later retry of a model that failed in passing.
+const RETRY_BACKOFF_MS: [u64; 3] = [1_000, 2_000, 4_000];
 /// Rest after consecutive limit-type failures when the provider states no reset, in seconds.
 const BACKOFF_SECONDS: [u64; 4] = [30, 120, 600, 1800];
 /// The most cooldown entries a book holds or accepts from disk.
@@ -632,10 +638,11 @@ impl Pacer {
         }
     }
 
-    /// Remember a call made at `at_ms`. Calls older than a minute are forgotten.
+    /// Remember a call made at `at_ms`. Calls older than a minute are forgotten, and so are
+    /// calls dated after `at_ms`, which a clock that was set back leaves behind.
     pub fn record_call(&mut self, model_id: &str, at_ms: u64) {
         let calls = self.calls.entry(model_id.to_string()).or_default();
-        calls.retain(|call| call.saturating_add(60_000) > at_ms);
+        calls.retain(|call| *call <= at_ms && call.saturating_add(60_000) > at_ms);
         calls.push(at_ms);
     }
 
@@ -645,10 +652,12 @@ impl Pacer {
         let Some(calls) = self.calls.get(model_id) else {
             return 0;
         };
+        // A call dated in the future can only come from a clock that was set back; it says
+        // nothing about when the model was last used.
         let recent: Vec<u64> = calls
             .iter()
             .copied()
-            .filter(|call| call.saturating_add(60_000) > now_ms)
+            .filter(|call| *call <= now_ms && call.saturating_add(60_000) > now_ms)
             .collect();
         let mut earliest = recent
             .last()
@@ -707,6 +716,9 @@ pub struct RunInput<'a> {
     pub need: &'a Need,
     pub cooldowns: &'a Cooldowns,
     pub clock: &'a dyn Clock,
+    /// How many times a model that timed out or answered with a server error is asked
+    /// again before the run moves on. At most three are used.
+    pub retries: u32,
 }
 
 /// What a run produced. On success `value` holds the model's value and `report` the route
@@ -724,6 +736,9 @@ pub struct RunResult<T> {
 }
 
 struct Ledger {
+    /// Models passed over because their pacing wait was longer than a call may sit through,
+    /// with the wait in seconds.
+    paced_out: Vec<(String, u64)>,
     attempts: Vec<Attempt>,
     events: Vec<UsageEvent>,
     changes: Vec<CooldownChange>,
@@ -745,6 +760,7 @@ pub fn run<T>(
     let clock = input.clock;
     let need = input.need;
     let mut ledger = Ledger {
+        paced_out: Vec::new(),
         attempts: Vec::new(),
         events: Vec::new(),
         changes: Vec::new(),
@@ -760,10 +776,20 @@ pub fn run<T>(
         let candidate = &input.plan.candidates[index];
         let model = &candidate.model;
         let mut retried = false;
+        let mut transient_retries = 0;
 
         loop {
             let wait = pacer.wait_ms(&model.id, model.min_interval_ms, clock.now_ms());
-            if retried && wait > MAX_WAIT_MS {
+            if wait > MAX_SLEEP_MS {
+                ledger
+                    .paced_out
+                    .push((model.name.clone(), wait.div_ceil(1000)));
+                if retried || transient_retries > 0 {
+                    last_other_failure = ledger.attempts.last().map(|last| last.reason.clone());
+                }
+                break;
+            }
+            if (retried || transient_retries > 0) && wait > MAX_WAIT_MS {
                 last_other_failure = ledger.attempts.last().map(|last| last.reason.clone());
                 break;
             }
@@ -788,6 +814,12 @@ pub fn run<T>(
                         why.push_str(&format!(
                             " {name} had to wait {} first, so this model went ahead.",
                             duration_phrase(wait_ms.div_ceil(1000))
+                        ));
+                    }
+                    for (name, wait) in &ledger.paced_out {
+                        why.push_str(&format!(
+                            " {name} had to wait {} first, so this model went ahead.",
+                            duration_phrase(*wait)
                         ));
                     }
                     ledger.succeeded(
@@ -826,6 +858,11 @@ pub fn run<T>(
                         retried = true;
                         continue;
                     }
+                    if passing_failure(&failure) && transient_retries < input.retries.min(3) {
+                        clock.sleep_ms(RETRY_BACKOFF_MS[transient_retries as usize]);
+                        transient_retries += 1;
+                        continue;
+                    }
                     last_other_failure = Some(reason);
                     break;
                 }
@@ -842,6 +879,15 @@ pub fn run<T>(
         cooldown_changes: ledger.changes,
         learning: ledger.learning,
     }
+}
+
+/// A failure that says nothing about the model itself: a call that timed out, or a server
+/// that answered with an error of its own. Asking again soon may well work.
+fn passing_failure(failure: &Failure) -> bool {
+    matches!(
+        failure,
+        Failure::Timeout | Failure::ProviderError(500 | 502 | 503 | 504)
+    )
 }
 
 impl Ledger {
@@ -1045,6 +1091,19 @@ fn with_waits(lead: &str, waits: &mut [(&str, u64)], verb: &str, advice: &str) -
 /// The sentence for a run in which every candidate was tried and failed, or none could be.
 fn give_up_sentence(input: &RunInput, ledger: &Ledger) -> String {
     if ledger.attempts.is_empty() {
+        if !ledger.paced_out.is_empty() {
+            let mut waits: Vec<(&str, u64)> = ledger
+                .paced_out
+                .iter()
+                .map(|(name, wait)| (name.as_str(), *wait))
+                .collect();
+            return with_waits(
+                "Every connected model has to pause before its next request.",
+                &mut waits,
+                "is ready again in",
+                &format!("Try again then, or {}", lower_first(ADVICE_MORE)),
+            );
+        }
         return empty_pool_sentence(&input.plan.skipped, input.need);
     }
     let now = input.clock.now_ms() / 1000;
@@ -1088,6 +1147,12 @@ fn give_up_sentence(input: &RunInput, ledger: &Ledger) -> String {
             .skipped
             .iter()
             .filter_map(|skip| skip.wait_seconds.map(|wait| (skip.name.as_str(), wait))),
+    );
+    waits.extend(
+        ledger
+            .paced_out
+            .iter()
+            .map(|(name, wait)| (name.as_str(), *wait)),
     );
     waits.sort_by_key(|(_, wait)| *wait);
 
@@ -1850,6 +1915,7 @@ mod tests {
                 need: &need,
                 cooldowns,
                 clock,
+                retries: 0,
             },
             pacer,
             script,
@@ -2066,6 +2132,147 @@ mod tests {
 
     fn book_none() -> Book {
         book(&[])
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_hold_a_model_for_an_hour() {
+        let mut pacer = Pacer::new();
+        // A call stamped an hour ahead of the clock now in force.
+        pacer.record_call("a", 3_610_000);
+        assert_eq!(pacer.earliest_ms("a", 2000, 10_000), 0);
+        assert_eq!(pacer.wait_ms("a", 2000, 10_000), 0);
+        // The next call forgets what lies ahead of it.
+        pacer.record_call("a", 10_000);
+        assert_eq!(pacer.wait_ms("a", 2000, 10_500), 1500);
+    }
+
+    #[test]
+    fn a_wait_longer_than_a_minute_is_never_slept_through() {
+        let mut slow = vec![model("a", false)];
+        slow[0].min_interval_ms = 90_000;
+        let plan = simple(&slow, &book_none(), Preference::Quality);
+        let clock = FakeClock::new();
+        let mut pacer = Pacer::new();
+        pacer.record_call("a", clock.now_ms());
+        let mut asked = 0;
+        let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
+            asked += 1;
+            ok("x")
+        });
+        assert!(clock.sleeps.borrow().is_empty());
+        assert_eq!(asked, 0);
+        let sentence = result.value.unwrap_err();
+        assert!(
+            sentence.starts_with("Every connected model has to pause before its next request."),
+            "{sentence}"
+        );
+        assert!(
+            sentence.contains("A is ready again in 2 min."),
+            "{sentence}"
+        );
+        assert!(sentence.contains("Try again then"), "{sentence}");
+
+        // With another model to ask, the request goes there instead of waiting.
+        let mut models = vec![model("a", false), model("b", false)];
+        models[0].min_interval_ms = 90_000;
+        let plan = simple(
+            &models,
+            &book(&[("a", 0.9), ("b", 0.4)]),
+            Preference::Quality,
+        );
+        let mut pacer = Pacer::new();
+        pacer.record_call("a", clock.now_ms());
+        let result = run_with(&plan, &clock, &mut pacer, &Cooldowns::new(), &mut |_| {
+            ok("x")
+        });
+        assert!(clock.sleeps.borrow().is_empty());
+        let report = result.report.unwrap();
+        assert_eq!(report.model_id, "b");
+        assert!(
+            report.why.contains("A had to wait 2 min first"),
+            "{}",
+            report.why
+        );
+    }
+
+    fn run_retrying(
+        plan: &Plan,
+        clock: &FakeClock,
+        retries: u32,
+        script: &mut dyn FnMut(&ModelEntry) -> Result<Success<&'static str>, Failure>,
+    ) -> RunResult<&'static str> {
+        let need = need();
+        run(
+            &RunInput {
+                plan,
+                need: &need,
+                cooldowns: &Cooldowns::new(),
+                clock,
+                retries,
+            },
+            &mut Pacer::new(),
+            script,
+        )
+    }
+
+    #[test]
+    fn a_timeout_or_server_error_is_retried_on_the_same_model_up_to_the_setting() {
+        let plan = simple(&[model("a", false)], &book_none(), Preference::Quality);
+        let flaky = |calls: &mut u32| {
+            *calls += 1;
+            match *calls {
+                1 => Err(Failure::ProviderError(503)),
+                2 => Err(Failure::Timeout),
+                _ => ok("x"),
+            }
+        };
+
+        let clock = FakeClock::new();
+        let mut calls = 0;
+        let result = run_retrying(&plan, &clock, 2, &mut |_| flaky(&mut calls));
+        assert_eq!(calls, 3);
+        assert_eq!(*clock.sleeps.borrow(), [1000, 2000]);
+        let outcomes: Vec<&str> = result.attempts.iter().map(|a| a.outcome).collect();
+        assert_eq!(outcomes, ["error", "timeout", "ok"]);
+        assert_eq!(result.report.unwrap().model_id, "a");
+        assert!(result.cooldown_changes.is_empty());
+
+        // One retry is not enough for this model, and the run says so in a sentence.
+        let clock = FakeClock::new();
+        let mut calls = 0;
+        let result = run_retrying(&plan, &clock, 1, &mut |_| flaky(&mut calls));
+        assert_eq!(calls, 2);
+        assert!(result.value.is_err());
+
+        // With the setting at zero nothing is asked twice.
+        let clock = FakeClock::new();
+        let mut calls = 0;
+        let result = run_retrying(&plan, &clock, 0, &mut |_| flaky(&mut calls));
+        assert_eq!(calls, 1);
+        assert!(result.value.is_err());
+        assert!(clock.sleeps.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failure_that_is_not_passing_is_not_retried() {
+        let plan = simple(&[model("a", false)], &book_none(), Preference::Quality);
+        for failure in [
+            Failure::Transport("down".into()),
+            Failure::ProviderError(404),
+            Failure::RequestRejected("no".into()),
+            Failure::RateLimited {
+                retry_after_seconds: Some(5),
+            },
+        ] {
+            let clock = FakeClock::new();
+            let mut calls = 0;
+            let result = run_retrying(&plan, &clock, 3, &mut |_| {
+                calls += 1;
+                Err(failure.clone())
+            });
+            assert_eq!(calls, 1, "{failure:?}");
+            assert!(result.value.is_err());
+        }
     }
 
     #[test]

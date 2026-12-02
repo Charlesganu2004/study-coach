@@ -411,6 +411,9 @@ pub struct Call<'a> {
     pub temperature: f64,
     pub max_tokens: u64,
     pub timeout_seconds: u64,
+    /// How many times a model that failed in passing (a timeout or a server error) is
+    /// asked again before the request moves on. The learner's setting, at most three.
+    pub retries: u32,
 }
 
 /// The need of a call and the plan made for it.
@@ -449,10 +452,30 @@ pub fn prepare(
 
 /// What one attempt learned besides its answer: the provider's limit headers and, when
 /// the provider refused, which allowance ran out.
-#[derive(Default)]
 struct Side {
     snapshot: Option<LimitSnapshot>,
     refusal: Option<Refusal>,
+    /// False when the attempt used nothing of the provider's allowance: the request never
+    /// arrived, timed out, or was turned away for a key the provider did not accept.
+    counted: bool,
+}
+
+impl Default for Side {
+    fn default() -> Self {
+        Side {
+            snapshot: None,
+            refusal: None,
+            counted: true,
+        }
+    }
+}
+
+/// Whether a failed attempt may have used some of the provider's allowance.
+fn reached_provider(failure: &Failure) -> bool {
+    !matches!(
+        failure,
+        Failure::Transport(_) | Failure::Timeout | Failure::Unauthorized
+    )
 }
 
 struct Refusal {
@@ -468,16 +491,38 @@ pub struct Executed<T> {
     models: Vec<ModelEntry>,
 }
 
-fn refusal_for(failure: &Failure, snapshot: &LimitSnapshot, now: u64) -> Option<Refusal> {
-    let resource = if snapshot
+/// Which allowance a refusal is about: the headers say when they report nothing left, and
+/// otherwise the provider's own words ("tokens per minute", "requests per day").
+fn refused_resource(snapshot: &LimitSnapshot, body: &[u8]) -> Resource {
+    if snapshot
         .tokens
         .iter()
         .any(|allowance| allowance.remaining == Some(0))
     {
-        Resource::Tokens
-    } else {
-        Resource::Requests
-    };
+        return Resource::Tokens;
+    }
+    if snapshot
+        .requests
+        .iter()
+        .any(|allowance| allowance.remaining == Some(0))
+    {
+        return Resource::Requests;
+    }
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    match (text.find("token"), text.find("request")) {
+        (Some(token), Some(request)) if token < request => Resource::Tokens,
+        (Some(_), None) => Resource::Tokens,
+        _ => Resource::Requests,
+    }
+}
+
+fn refusal_for(
+    failure: &Failure,
+    snapshot: &LimitSnapshot,
+    body: &[u8],
+    now: u64,
+) -> Option<Refusal> {
+    let resource = refused_resource(snapshot, body);
     match failure {
         Failure::RateLimited {
             retry_after_seconds,
@@ -520,6 +565,7 @@ pub fn execute<T>(
             need: &prepared.need,
             cooldowns,
             clock,
+            retries: call.retries,
         },
         pacer,
         &mut |model: &ModelEntry| -> Result<Success<T>, Failure> {
@@ -537,7 +583,10 @@ pub fn execute<T>(
             let reply = match fetch(&request) {
                 Ok(reply) => reply,
                 Err(failure) => {
-                    sides.push(Side::default());
+                    sides.push(Side {
+                        counted: reached_provider(&failure),
+                        ..Side::default()
+                    });
                     return Err(failure);
                 }
             };
@@ -547,7 +596,8 @@ pub fn execute<T>(
             sides.push(Side {
                 refusal: failure
                     .as_ref()
-                    .and_then(|failure| refusal_for(failure, &snapshot, now)),
+                    .and_then(|failure| refusal_for(failure, &snapshot, &reply.body, now)),
+                counted: failure.as_ref().is_none_or(reached_provider),
                 snapshot: Some(snapshot),
             });
             if let Some(failure) = failure {
@@ -604,7 +654,11 @@ impl<T> Executed<T> {
                     refusal.resets_at,
                 );
             }
-            usage.record(event);
+            if side.is_none_or(|side| side.counted) {
+                usage.record(event);
+            } else {
+                usage.record_uncounted(event);
+            }
             if let Some(snapshot) = side.and_then(|side| side.snapshot.as_ref()) {
                 usage.apply_snapshot(&event.model_id, snapshot);
                 if let Some(limit) = router::per_minute_from(snapshot) {

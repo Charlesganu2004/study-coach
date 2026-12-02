@@ -276,9 +276,10 @@ impl ModelLedger {
         {
             self.minute.pop_front();
         }
-        self.limits.retain(|stored| {
-            stored.allowance.basis != Basis::Provider
-                || stored.allowance.resets_at.is_none_or(|resets| resets > now)
+        self.limits.retain(|stored| match stored.allowance.basis {
+            Basis::Provider => stored.allowance.resets_at.is_none_or(|resets| resets > now),
+            Basis::Observed => !observed_expired(stored, now),
+            Basis::Documented | Basis::Counted => true,
         });
     }
 
@@ -350,6 +351,9 @@ impl ModelLedger {
                 (given.limit, remaining, given.resets_at.or(computed_reset))
             }
             Basis::Observed | Basis::Documented => {
+                if given.basis == Basis::Observed && observed_expired(stored, now) {
+                    return None;
+                }
                 let limit = given.limit?;
                 let resets = given
                     .resets_at
@@ -408,6 +412,16 @@ impl ModelLedger {
             used_at_observation,
         });
     }
+}
+
+/// A refusal says little about the size of a window, so what it taught is kept for one
+/// window only; the next refusal teaches it again.
+fn observed_expired(stored: &StoredLimit, now: u64) -> bool {
+    let window = match stored.allowance.window {
+        Window::Minute => MINUTE_SECONDS,
+        Window::Day => DAY_SECONDS,
+    };
+    stored.observed_at.saturating_add(window) <= now
 }
 
 /// Counts what each model used and what each model may still use.
@@ -523,6 +537,17 @@ impl UsageLedger {
         while ledger.minute.len() > MAX_MINUTE_ENTRIES {
             ledger.minute.pop_front();
         }
+        self.keep_event(event);
+    }
+
+    /// Keeps an attempt in the recent list without counting it against any allowance: a
+    /// call that never reached the provider, or one it turned away for a bad key, used
+    /// nothing of what the meters measure.
+    pub fn record_uncounted(&mut self, event: &UsageEvent) {
+        self.keep_event(event);
+    }
+
+    fn keep_event(&mut self, event: &UsageEvent) {
         let mut kept = event.clone();
         kept.model_id = clean_id(&event.model_id);
         kept.reason = event
@@ -1419,6 +1444,52 @@ mod tests {
         assert_eq!(fresh.state, MeterState::Ok);
         assert_eq!(fresh.requests.allowance.remaining, Some(5));
         assert!(fresh.note.unwrap().contains("learned"));
+    }
+
+    #[test]
+    fn an_observed_limit_is_kept_for_one_window_only() {
+        let mut ledger = UsageLedger::new();
+        ledger.record(&event(100, "m", 1, 1));
+        ledger.observe_refusal("m", Resource::Requests, Window::Minute, 110, Some(170));
+        let held = ledger.meters("m", 111);
+        assert_eq!(held.requests.allowance.basis, Basis::Observed);
+        assert_eq!(held.state, MeterState::Empty);
+
+        // A minute later the limit it taught no longer stands, so two calls inside one
+        // minute do not read as a model that is out for good.
+        ledger.record(&event(200, "m", 1, 1));
+        ledger.record(&event(201, "m", 1, 1));
+        let later = ledger.meters("m", 202);
+        assert_eq!(later.requests.allowance.basis, Basis::Counted);
+        assert_eq!(later.state, MeterState::Unknown);
+
+        // The same holds when the ledger is read without any write in between.
+        let mut quiet = UsageLedger::new();
+        quiet.record(&event(100, "m", 1, 1));
+        quiet.observe_refusal("m", Resource::Requests, Window::Day, 110, None);
+        assert_eq!(quiet.meters("m", 111).state, MeterState::Empty);
+        assert_eq!(quiet.meters("m", 110 + DAY).state, MeterState::Unknown);
+    }
+
+    #[test]
+    fn attempts_that_never_reached_the_provider_use_no_allowance() {
+        let mut ledger = UsageLedger::new();
+        let documented = allowance(Window::Day, 20, 20, None, Basis::Documented);
+        ledger.apply_snapshot("m", &snapshot(vec![documented], vec![], 0));
+        let mut offline = event(10, "m", 0, 0);
+        offline.outcome = "failed";
+        offline.reason = Some("m could not be reached.".into());
+        for _ in 0..30 {
+            ledger.record_uncounted(&offline);
+        }
+        let meter = ledger.meters("m", 11);
+        assert_eq!(meter.requests.used, 0);
+        assert_eq!(meter.requests.allowance.remaining, Some(20));
+        assert_eq!(meter.state, MeterState::Ok);
+        assert_eq!(ledger.recent(100).len(), 30, "they still show in the list");
+
+        ledger.record(&event(12, "m", 5, 5));
+        assert_eq!(ledger.meters("m", 13).requests.used, 1);
     }
 
     fn three_models() -> Vec<ModelEntry> {

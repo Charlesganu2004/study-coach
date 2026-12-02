@@ -12,13 +12,14 @@ use crate::engine::quality::estimate_score;
 use crate::engine::router::SystemClock;
 use crate::engine::transport::{self, Request};
 use crate::engine::types::{LimitSnapshot, ModelEntry, Origin, ProviderKind, Task};
+use crate::eval;
 use std::collections::BTreeSet;
 
 /// The five questions of the check-up, from the repository's own evaluation data. Each
-/// has one citable source and the status "answer".
+/// has one citable source, the status "answer" and the concepts a right answer names.
 const CHECKUP_QUESTIONS: [&str; 5] = ["E01", "E04", "E06", "E08", "E10"];
-/// Providers whose model lists a refresh may add from: their free tiers are documented
-/// and nothing is billed. OpenAI and other endpoints are never added automatically.
+/// Providers whose model lists a refresh may add from: their free tiers are documented.
+/// OpenAI and other endpoints that bill by default are never added automatically.
 const AUTO_ADD: [ProviderKind; 4] = [
     ProviderKind::Groq,
     ProviderKind::Nvidia,
@@ -177,13 +178,25 @@ impl App {
             match discovery::list_models(fetch, &lister.endpoint, Some(&lister.key), now) {
                 Err(failure) => {
                     changes.push(failure.sentence(label));
-                    // The old list stays: a failed refresh must not empty it.
-                    next.extend(
-                        previous
+                    // The old list stays: a failed refresh must not empty it. What an
+                    // earlier lister of this refresh already added is not added twice, and
+                    // the caps hold.
+                    for old in previous
+                        .iter()
+                        .filter(|old| old.kind == lister.kind && old.via == lister.via)
+                    {
+                        let for_kind = next
                             .iter()
-                            .filter(|old| old.kind == lister.kind && old.via == lister.via)
-                            .cloned(),
-                    );
+                            .filter(|found| found.kind == lister.kind)
+                            .count();
+                        let known = next.iter().any(|found| found.id == old.id);
+                        if !known
+                            && for_kind < MAX_DISCOVERED_PER_PROVIDER
+                            && next.len() < MAX_DISCOVERED
+                        {
+                            next.push(old.clone());
+                        }
+                    }
                 }
                 Ok(models) => {
                     for entry in &fixed {
@@ -196,9 +209,7 @@ impl App {
                     }
                     let mut candidates: Vec<_> = models
                         .iter()
-                        .filter(|model| {
-                            lister.kind != ProviderKind::OpenRouter || model.id.ends_with(":free")
-                        })
+                        .filter(|model| providers::free_to_add(lister.kind, &model.id))
                         .collect();
                     candidates.sort_by(|a, b| {
                         estimate_score(&b.id)
@@ -255,6 +266,11 @@ impl App {
                             "Added {} from {label}.",
                             plural(added, "free model", "free models")
                         ));
+                        if lister.kind != ProviderKind::OpenRouter {
+                            changes.push(format!(
+                                "{label} lists these models as free only while billing is off for your key. If you turned billing on at {label}, using them can cost money."
+                            ));
+                        }
                     } else if kept == 0 && gone == 0 {
                         changes.push(format!(
                             "{label} has no new free models for this key right now."
@@ -405,14 +421,14 @@ impl App {
                     "The bundled check-up questions are invalid.".to_owned(),
                 )
             })?;
-        let questions: Vec<String> = CHECKUP_QUESTIONS
+        let questions: Vec<(String, &Value)> = CHECKUP_QUESTIONS
             .iter()
             .filter_map(|wanted| {
-                cases
+                let case = cases
                     .as_array()?
                     .iter()
-                    .find(|case| case["id"] == *wanted)
-                    .and_then(|case| case["input"].as_str().map(str::to_owned))
+                    .find(|case| case["id"] == *wanted)?;
+                Some((case["input"].as_str()?.to_owned(), case))
             })
             .collect();
         if questions.len() != CHECKUP_QUESTIONS.len() {
@@ -422,7 +438,7 @@ impl App {
         let (temperature, max_tokens, timeout_seconds) = self.call_numbers();
         let mut passed = 0u32;
         let mut requests = 0usize;
-        for question in &questions {
+        for (question, case) in &questions {
             let messages = self.grounded_messages(question, &notes)?;
             let pool = self.model_pool().only(&id);
             let call = Call {
@@ -433,6 +449,7 @@ impl App {
                 temperature,
                 max_tokens,
                 timeout_seconds,
+                retries: self.call_retries(),
             };
             let now = unix_now();
             self.router.cooldowns.expire(now);
@@ -445,10 +462,14 @@ impl App {
             let check = |completion: &Completion| -> Result<(), String> {
                 guard.leak_error(completion)?;
                 let output = checked_output(completion, notes_ref, guard.keys)?;
-                if output["status"] == "answer" {
+                if output["status"] != "answer" {
+                    return Err("The model did not answer a question its notes cover.".into());
+                }
+                // A guarded reply is not yet a right one: the known answer decides.
+                if eval::score(case, Some(&output), notes_ref)["pass"] == true {
                     Ok(())
                 } else {
-                    Err("The model did not answer a question its notes cover.".into())
+                    Err("The model's answer left out what its notes say.".into())
                 }
             };
             let key_of = key_lookup(&self.keys, &self.connections, &pool.keys);

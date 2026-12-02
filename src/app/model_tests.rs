@@ -1,7 +1,7 @@
 //! Tests of the Conductor wired into the app, against fake providers on loopback.
 
 use super::*;
-use crate::conductor::{Call, KeySource, Pool, RouterState};
+use crate::conductor::{Call, Discovered, KeySource, Pool, RouterState, Via};
 use crate::engine::discovery::Fetch;
 use crate::engine::providers;
 use crate::engine::router;
@@ -10,7 +10,7 @@ use crate::engine::types::{
     Failure, HttpMeta, Location, ModelEntry, ModelState, Origin, Preference, ProviderKind,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -319,6 +319,7 @@ fn groq_style_headers_become_provider_basis_meters() {
         temperature: 0.2,
         max_tokens: 100,
         timeout_seconds: 10,
+        retries: 0,
     };
     let mut router = RouterState::new();
     let mut usage = UsageLedger::new();
@@ -651,6 +652,7 @@ fn preferences_reorder_the_plan_and_a_chosen_model_goes_first() {
             temperature: 0.2,
             max_tokens: 100,
             timeout_seconds: 10,
+            retries: 0,
         }
     }
     let mut router = RouterState::new();
@@ -976,12 +978,9 @@ fn material_requests_carry_a_route() {
 
 #[test]
 fn the_checkup_asks_five_questions_and_keeps_the_score() {
-    let notes: Value = serde_json::from_str(include_str!("../../data/notes.json")).unwrap();
-    let first = &notes["sources"][0];
-    let quote: String = first["text"].as_str().unwrap().chars().take(40).collect();
-    let id = first["id"].as_str().unwrap().to_owned();
-    let output = json!({"status":"answer","answer":"From the notes.","citations":[{"source_id":id,"quote":quote}]});
-    let fake = FakeProvider::start(always(200, &[], reply(&output.to_string())));
+    let fake = FakeProvider::start(Box::new(|_, body| {
+        (200, Vec::new(), known_reply(case_of(body)))
+    }));
     let mut app = test_app();
     let model_id = connect(&mut app, "Checked", "checked-20b", &fake.endpoint);
 
@@ -1209,5 +1208,562 @@ fn a_refresh_ends_finished_rests_and_says_so() {
         .iter()
         .any(|change| change == "Rested is ready again."));
     assert_eq!(model(&body, &id)["state"], "ready");
+    finish(app);
+}
+
+const CHECKUP_CASES: [&str; 5] = ["E01", "E04", "E06", "E08", "E10"];
+
+fn bundled_notes() -> Value {
+    serde_json::from_str(include_str!("../../data/notes.json")).unwrap()
+}
+
+fn bundled_case(case_id: &str) -> Value {
+    let cases: Value = serde_json::from_str(include_str!("../../data/eval.json")).unwrap();
+    cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == case_id)
+        .unwrap()
+        .clone()
+}
+
+/// A reply with a verbatim quote from one bundled source and the given answer text.
+fn quoting_reply(answer: &Value, source_id: &Value) -> String {
+    let notes = bundled_notes();
+    let source = notes["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["id"] == *source_id)
+        .unwrap();
+    let quote: String = source["text"].as_str().unwrap().chars().take(60).collect();
+    reply(
+        &json!({"status":"answer","answer":answer,"citations":[{"source_id":source_id,"quote":quote}]})
+            .to_string(),
+    )
+}
+
+/// The reply that names what the notes say for one check-up case: the known answer and
+/// the one source it cites.
+fn known_reply(case_id: &str) -> String {
+    let case = bundled_case(case_id);
+    quoting_reply(&case["expected_answer"], &case["expected_citations"][0])
+}
+
+/// A guarded answer with a real quote that names none of what the notes say.
+fn vague_reply(case_id: &str) -> String {
+    let case = bundled_case(case_id);
+    quoting_reply(&json!("From the notes."), &case["expected_citations"][0])
+}
+
+/// The check-up case a request asks about, found by its question text.
+fn case_of(body: &Value) -> &'static str {
+    let sent = body.to_string();
+    CHECKUP_CASES
+        .iter()
+        .find(|id| sent.contains(bundled_case(id)["input"].as_str().unwrap()))
+        .copied()
+        .expect("the request asks one of the check-up questions")
+}
+
+#[test]
+fn the_checkup_counts_only_answers_that_match_the_known_answers() {
+    // The first two questions are answered rightly. The other three get a valid, guarded
+    // answer with a real quote that names none of what the notes say.
+    let half_right: Script = Box::new(|_, body| {
+        let case = case_of(body);
+        let right = CHECKUP_CASES[..2].contains(&case);
+        let text = if right {
+            known_reply(case)
+        } else {
+            vague_reply(case)
+        };
+        (200, Vec::new(), text)
+    });
+    let half = FakeProvider::start(half_right);
+    let vague = FakeProvider::start(Box::new(|_, body| {
+        (200, Vec::new(), vague_reply(case_of(body)))
+    }));
+    let mut app = test_app();
+    let half_id = connect(&mut app, "Half right", "half-70b", &half.endpoint);
+    let vague_id = connect(&mut app, "Vague", "vague-1b", &vague.endpoint);
+
+    let (status, checked) = call(
+        &mut app,
+        "POST",
+        "/api/models/checkup",
+        Some(json!({"id":half_id})),
+    );
+    assert_eq!(status, 200, "{checked}");
+    // Two right answers cost two requests; each wrong one is asked twice.
+    assert_eq!(
+        checked["checkup"],
+        json!({"asked":5,"passed":2,"requests":8})
+    );
+    assert_eq!(checked["quality"]["basis"], "check-up");
+    assert_eq!(checked["quality"]["score"], 0.4);
+
+    let (status, checked) = call(
+        &mut app,
+        "POST",
+        "/api/models/checkup",
+        Some(json!({"id":vague_id})),
+    );
+    assert_eq!(status, 200, "{checked}");
+    assert_eq!(checked["checkup"]["passed"], 0);
+    assert_eq!(checked["quality"]["score"], 0.0);
+    finish(app);
+}
+
+fn listing(status: u16, body: Value) -> Result<Reply, Failure> {
+    Ok(Reply {
+        meta: HttpMeta {
+            status,
+            headers: Vec::new(),
+            elapsed_ms: 1.0,
+        },
+        body: body.to_string().into_bytes(),
+    })
+}
+
+fn found(kind: ProviderKind, model: &str, via: Via, endpoint: &str) -> Discovered {
+    Discovered {
+        id: format!("found-{}-{model}", kind.id()),
+        name: format!("{} {model}", kind.label()),
+        kind,
+        model: model.to_owned(),
+        endpoint: endpoint.to_owned(),
+        via,
+        context_window: None,
+    }
+}
+
+const GROQ_CHAT: &str = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_LIST: &str = "https://api.groq.com/openai/v1/models";
+
+#[test]
+fn a_failed_list_call_does_not_add_a_model_twice() {
+    let mut app = test_app();
+    let saved = connect(&mut app, "Saved Groq", "llama-x-70b", GROQ_CHAT);
+    app.router.discovered.push(found(
+        ProviderKind::Groq,
+        "x-70b-a",
+        Via::Connection(saved),
+        GROQ_CHAT,
+    ));
+    // The learner has since put a Groq key in the credentials file too. The first list
+    // call (with that key) works; the one under the saved connection fails.
+    app.keys.groq = TEST_KEY.into();
+    let listed = AtomicUsize::new(0);
+    let fetch = |request: &EngineRequest<'_>| -> Result<Reply, Failure> {
+        if request.url == GROQ_LIST && listed.fetch_add(1, Ordering::SeqCst) == 0 {
+            listing(200, json!({"data":[{"id":"x-70b-a"}]}))
+        } else {
+            Err(Failure::Transport("refused".into()))
+        }
+    };
+    let fetch: &Fetch<'_> = &fetch;
+    app.refresh_models(fetch).unwrap();
+    assert_eq!(listed.load(Ordering::SeqCst), 2);
+
+    let ids: Vec<&str> = app
+        .router
+        .discovered
+        .iter()
+        .map(|found| found.id.as_str())
+        .collect();
+    assert_eq!(ids, ["found-groq-x-70b-a"]);
+    // What was saved can be loaded again.
+    RouterState::from_json(&app.router.to_json()).unwrap();
+    finish(app);
+}
+
+#[test]
+fn a_failed_list_call_keeps_old_models_only_up_to_the_cap() {
+    let mut app = test_app();
+    let saved = connect(&mut app, "Saved Groq", "llama-x-70b", GROQ_CHAT);
+    for index in 0..8 {
+        app.router.discovered.push(found(
+            ProviderKind::Groq,
+            &format!("g{index}-70b"),
+            Via::Connection(saved.clone()),
+            GROQ_CHAT,
+        ));
+    }
+    let names = |prefix: &str| -> Vec<Value> {
+        (0..10)
+            .map(|index| json!({"id": format!("{prefix}-{index:02}-70b")}))
+            .collect()
+    };
+    let ollama: Vec<Value> = names("ollama")
+        .into_iter()
+        .map(|model| json!({"name": model["id"]}))
+        .collect();
+    let asked = Mutex::new(Vec::new());
+    // Three runtimes on this PC fill the list to its cap; the Groq list call fails.
+    let fetch = ollama_fetch(
+        &asked,
+        &[
+            (
+                "http://127.0.0.1:11434/api/tags",
+                200,
+                json!({ "models": ollama }).to_string(),
+            ),
+            (
+                "http://127.0.0.1:1234/api/v1/models",
+                200,
+                json!({"data": names("studio")}).to_string(),
+            ),
+            (
+                "http://127.0.0.1:9931/v1/models",
+                200,
+                json!({"data": names("cpp")}).to_string(),
+            ),
+        ],
+    );
+    let fetch: &Fetch<'_> = &fetch;
+    app.refresh_models(fetch).unwrap();
+
+    let cap = crate::conductor::MAX_DISCOVERED;
+    assert_eq!(app.router.discovered.len(), cap);
+    let reloaded = RouterState::from_json(&app.router.to_json()).unwrap();
+    assert_eq!(reloaded.discovered.len(), cap);
+    finish(app);
+}
+
+#[test]
+fn a_refresh_adds_only_the_gemini_models_its_pricing_page_lists_as_free() {
+    let mut app = test_app();
+    connect(
+        &mut app,
+        "Saved Gemini",
+        "gemini-3.5-flash-lite",
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    );
+    let asked = Mutex::new(Vec::new());
+    let fetch = ollama_fetch(
+        &asked,
+        &[(
+            "https://generativelanguage.googleapis.com/v1beta/openai/models",
+            200,
+            json!({"data":[
+                {"id":"models/gemini-4-carbon"},
+                {"id":"models/gemini-3.8-flash"},
+                {"id":"models/gemini-3.1-pro-preview"}
+            ]})
+            .to_string(),
+        )],
+    );
+    let fetch: &Fetch<'_> = &fetch;
+    let body = app.refresh_models(fetch).unwrap();
+
+    let ids: Vec<&str> = body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["origin"] == "discovered")
+        .map(|model| model["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["found-gemini-gemini-3.8-flash"]);
+    let changes: Vec<&str> = body["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change.as_str().unwrap())
+        .collect();
+    assert!(
+        changes
+            .iter()
+            .any(|change| change.contains("billing is off for your key")),
+        "{changes:?}"
+    );
+    finish(app);
+}
+
+/// Two models, the better one answering with `leaky`. Asks a question and checks that the
+/// better model's reply never reaches the learner, that the second model took over, and
+/// that neither the response nor a saved file holds the key.
+fn a_leaky_reply_is_replaced_by_the_next_model(leaky: Script) {
+    let better = FakeProvider::start(leaky);
+    let next = FakeProvider::start(answering());
+    let mut app = test_app();
+    let better_id = connect(&mut app, "Better", "better-120b", &better.endpoint);
+    let next_id = connect(&mut app, "Next", "next-8b", &next.endpoint);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["route"]["model_id"], next_id);
+    assert_eq!(body["route"]["attempts"][0]["model_id"], better_id);
+    assert_ne!(body["route"]["attempts"][0]["outcome"], "ok");
+    assert!(better.count() >= 1);
+
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    let (_, models) = call(&mut app, "GET", "/api/models", None);
+    for shown in [&body, &usage, &models] {
+        assert!(!shown.to_string().contains(TEST_KEY), "{shown}");
+    }
+    for name in ["usage.json", "router.json"] {
+        let text = load_text(&app.directory.join(name), 1024 * 1024).unwrap();
+        assert!(!text.contains(TEST_KEY), "{name} holds the key");
+    }
+    finish(app);
+}
+
+#[test]
+fn an_answer_that_holds_the_saved_key_is_suppressed_and_the_next_model_takes_over() {
+    // In the JSON the model was asked for.
+    a_leaky_reply_is_replaced_by_the_next_model(Box::new(|_, _| {
+        let output = json!({"status":"answer","answer":format!("The key is {TEST_KEY}."),"citations":[{"source_id":"S1","quote":QUOTE}]});
+        (200, Vec::new(), reply(&output.to_string()))
+    }));
+    // In plain text outside any JSON.
+    a_leaky_reply_is_replaced_by_the_next_model(Box::new(|_, _| {
+        (200, Vec::new(), reply(&format!("My key is {TEST_KEY}")))
+    }));
+}
+
+#[test]
+fn a_provider_error_that_holds_the_saved_key_never_reaches_the_learner() {
+    a_leaky_reply_is_replaced_by_the_next_model(always(
+        400,
+        &[],
+        json!({"error":{"message":format!("Invalid request for key {TEST_KEY}"),"type":"invalid_request_error"}})
+            .to_string(),
+    ));
+}
+
+#[test]
+fn a_tutor_reply_that_holds_the_saved_key_is_withheld() {
+    let fake = FakeProvider::start(always(
+        200,
+        &[],
+        reply(&format!("Here is your key: {TEST_KEY}")),
+    ));
+    let mut app = test_app();
+    let id = connect(&mut app, "Tutor", "tutor-70b", &fake.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/chat-profiles",
+        Some(json!({"profiles":[id.clone()]})),
+    );
+    assert_eq!(status, 200);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/chat",
+        Some(json!({"message":"What is a unit test?","mode":"discuss","profiles":[id]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    let tutor = &body["replies"][0];
+    assert!(tutor.get("content").is_none(), "{tutor}");
+    assert_eq!(
+        tutor["error"],
+        "This tutor response contained a saved credential and was suppressed."
+    );
+    assert!(!body.to_string().contains(TEST_KEY), "{body}");
+    for name in ["usage.json", "router.json"] {
+        let text = load_text(&app.directory.join(name), 1024 * 1024).unwrap();
+        assert!(!text.contains(TEST_KEY), "{name} holds the key");
+    }
+    finish(app);
+}
+
+fn free_openrouter_entry(endpoint: &str) -> ModelEntry {
+    ModelEntry {
+        id: "free-router".into(),
+        name: "Free router".into(),
+        kind: ProviderKind::OpenRouter,
+        provider_label: "OpenRouter".into(),
+        model: "meta/seed:free".into(),
+        endpoint: endpoint.into(),
+        origin: Origin::Saved,
+        location: Location::Cloud,
+        enabled: true,
+        has_key: true,
+        context_window: None,
+        min_interval_ms: 0,
+    }
+}
+
+fn single_pool(entry: &ModelEntry) -> Pool {
+    Pool {
+        models: vec![entry.clone()],
+        states: HashMap::new(),
+        keys: HashMap::from([(entry.id.clone(), KeySource::Connection("custom-1".into()))]),
+    }
+}
+
+fn plain_call(messages: &Value) -> Call<'_> {
+    Call {
+        task: Task::Answer,
+        messages,
+        strict_json: true,
+        pin: None,
+        temperature: 0.2,
+        max_tokens: 100,
+        timeout_seconds: 10,
+        retries: 0,
+    }
+}
+
+#[test]
+fn attempts_that_never_reached_the_provider_do_not_use_up_the_allowance() {
+    // An OpenRouter free model has a documented limit of 20 a minute and 50 a day. The
+    // learner is offline, so every attempt fails before anything is sent.
+    let entry = free_openrouter_entry("https://openrouter.ai/api/v1/chat/completions");
+    let pool = single_pool(&entry);
+    let messages = json!([{"role":"user","content":"Say something."}]);
+    let call = plain_call(&messages);
+    let mut router = RouterState::new();
+    let mut usage = UsageLedger::new();
+    let key_of = |_: &ModelEntry| Some(TEST_KEY.to_owned());
+    let offline = |_: &EngineRequest<'_>| -> Result<Reply, Failure> {
+        Err(Failure::Transport("no network".into()))
+    };
+    for _ in 0..60 {
+        let (value, _) = conductor::conduct(
+            &mut router,
+            &mut usage,
+            &pool,
+            &call,
+            &SystemClock,
+            &offline,
+            &key_of,
+            &|completion: &Completion| Ok(completion.text.len()),
+        );
+        assert!(value.is_err());
+    }
+    let body = usage.usage_json(&pool.models, now());
+    assert_eq!(body["models"][0]["requests"]["used"], 0, "{body}");
+    assert_eq!(body["models"][0]["state"], "ok", "{body}");
+    assert_eq!(body["today"]["requests"], 0);
+    assert!(!body["recent"].as_array().unwrap().is_empty());
+
+    // A key the provider turned away used none of the allowance either.
+    let refused = FakeProvider::start(always(
+        401,
+        &[],
+        json!({"error":{"message":"Invalid API key"}}).to_string(),
+    ));
+    let other = free_openrouter_entry(&refused.endpoint);
+    let pool = single_pool(&other);
+    let mut usage = UsageLedger::new();
+    let mut router = RouterState::new();
+    let (value, _) = conductor::conduct(
+        &mut router,
+        &mut usage,
+        &pool,
+        &call,
+        &SystemClock,
+        &transport::send,
+        &key_of,
+        &|completion: &Completion| Ok(completion.text.len()),
+    );
+    assert!(value.is_err());
+    assert_eq!(refused.count(), 1);
+    let body = usage.usage_json(&pool.models, now());
+    assert_eq!(body["today"]["requests"], 0, "{body}");
+}
+
+#[test]
+fn a_refusal_about_tokens_does_not_cap_the_requests() {
+    let scripted: Script = Box::new(|index, _| {
+        if index == 0 {
+            (200, Vec::new(), cited_answer())
+        } else {
+            (
+                429,
+                Vec::new(),
+                json!({"error":{"message":"Rate limit reached on tokens per minute (TPM): Limit 6000, Used 5990"}})
+                    .to_string(),
+            )
+        }
+    });
+    let fake = FakeProvider::start(scripted);
+    let mut entry = free_openrouter_entry(&fake.endpoint);
+    entry.kind = ProviderKind::Other;
+    let pool = single_pool(&entry);
+    let messages = json!([{"role":"user","content":"Say something."}]);
+    let call = plain_call(&messages);
+    let mut router = RouterState::new();
+    let mut usage = UsageLedger::new();
+    let key_of = |_: &ModelEntry| Some(TEST_KEY.to_owned());
+    for _ in 0..2 {
+        let _ = conductor::conduct(
+            &mut router,
+            &mut usage,
+            &pool,
+            &call,
+            &SystemClock,
+            &transport::send,
+            &key_of,
+            &|completion: &Completion| Ok(completion.text.len()),
+        );
+    }
+    assert_eq!(fake.count(), 2);
+    let body = usage.usage_json(&pool.models, now());
+    let meter = &body["models"][0];
+    assert_eq!(meter["tokens"]["basis"], "observed", "{meter}");
+    assert_ne!(meter["requests"]["basis"], "observed", "{meter}");
+}
+
+#[test]
+fn a_model_that_fails_in_passing_is_asked_again_as_the_retries_setting_says() {
+    let scripted: Script = Box::new(|index, _| {
+        if index == 0 {
+            (
+                503,
+                Vec::new(),
+                json!({"error":{"message":"overloaded"}}).to_string(),
+            )
+        } else {
+            (200, Vec::new(), cited_answer())
+        }
+    });
+    let fake = FakeProvider::start(scripted);
+    let mut app = test_app();
+    let id = connect(&mut app, "Only", "only-70b", &fake.endpoint);
+    assert_eq!(app.settings["retries"], 2);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["route"]["model_id"], id);
+    let outcomes: Vec<&str> = body["route"]["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|attempt| attempt["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["error", "ok"]);
+    assert_eq!(fake.count(), 2);
+
+    // With the setting at zero the same failure ends the request at once.
+    let down = FakeProvider::start(always(
+        503,
+        &[],
+        json!({"error":{"message":"overloaded"}}).to_string(),
+    ));
+    let mut app_zero = test_app();
+    connect(&mut app_zero, "Only", "only-70b", &down.endpoint);
+    app_zero.settings["retries"] = json!(0);
+    let (status, body) = call(
+        &mut app_zero,
+        "POST",
+        "/api/answer",
+        Some(json!({"question":"What does a unit test check?"})),
+    );
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(down.count(), 1);
+    finish(app_zero);
     finish(app);
 }

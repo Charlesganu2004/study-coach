@@ -863,6 +863,7 @@ impl App {
                 temperature,
                 max_tokens,
                 timeout_seconds,
+                retries: self.call_retries(),
             };
             let prepared = conductor::prepare(&self.router, &self.usage, &own, &call, now);
             jobs.push((description, call, prepared));
