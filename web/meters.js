@@ -100,10 +100,17 @@ function usageFor(id) { return meters.data?.models?.find(entry => entry.id === i
 
 // The gauge says the percent first and the state in words after it. A phone shows only
 // the percent; the icon and the button's name still carry the state.
-function fuelSummary(overall) {
+// With no published limit the gauge still says what was counted today.
+function unpublishedWords(today) {
+  const count = today?.requests;
+  if (!Number.isFinite(count) || count < 0) return levelWords.unknown;
+  return `${formatCount(count)} ${count === 1 ? 'request' : 'requests'} today, limit not published`;
+}
+
+function fuelSummary(overall, today) {
   const state = levelRank[overall.state] === undefined ? 'unknown' : overall.state;
   const percent = Number.isFinite(overall.percent_left) ? Math.max(0, Math.min(100, Math.round(overall.percent_left))) : null;
-  if (percent === null) return { state, percent, main: '', left: '', extra: levelWords.unknown };
+  if (percent === null) return { state, percent, main: '', left: '', extra: unpublishedWords(today) };
   return { state, percent, main: `${percent}%`, left: ' left', extra: state === 'ok' ? '' : ` · ${levelWords[state]}` };
 }
 
@@ -126,7 +133,7 @@ function renderFuel() {
   const host = $('fuel-meter');
   const overall = meters.data?.overall;
   if (!overall) { host.replaceChildren(); closeFuelPanel(false); return; }
-  const { state, percent, main, left, extra } = fuelSummary(overall);
+  const { state, percent, main, left, extra } = fuelSummary(overall, meters.data?.today);
   const button = host.querySelector('.fuel-button') || host.appendChild(buildFuelButton());
   button.dataset.state = state;
   button.querySelector('.fuel-icon-slot').replaceChildren(meterIcon(state));
@@ -135,7 +142,7 @@ function renderFuel() {
   button.querySelector('.fuel-main').textContent = main;
   button.querySelector('.fuel-left').textContent = left;
   button.querySelector('.fuel-extra').textContent = extra;
-  button.setAttribute('aria-label', `Free allowance today: ${percent === null ? levelWords.unknown : `${percent}% left, ${levelWords[state]}`}. Show details.`);
+  button.setAttribute('aria-label', `Free allowance today: ${percent === null ? unpublishedWords(meters.data?.today) : `${percent}% left, ${levelWords[state]}`}. Show details.`);
   if (meters.open) renderFuelPanel();
 }
 

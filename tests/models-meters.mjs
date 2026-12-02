@@ -111,7 +111,7 @@ async function startMock(world) {
       case '/api/history': return send({ entries: [] });
       case '/api/progress': return send({ topics: [], recent: [] });
       case '/api/models': return send(modelsBody());
-      case '/api/usage': return send({ now: Math.floor(Date.now() / 1000) + (world.clockAhead || 0), overall: world.usageOverall, models: world.models.map(item => ({ id: item.id, ...(world.usageModels[item.id] || { requests: meter(0, null, 'counted'), tokens: meter(0, null, 'counted'), state: 'unknown', note: null }) })), today: { requests: 12, input_tokens: 40000, output_tokens: 9000 }, recent: [] });
+      case '/api/usage': return send({ now: Math.floor(Date.now() / 1000) + (world.clockAhead || 0), overall: world.usageOverall, models: world.models.map(item => ({ id: item.id, ...(world.usageModels[item.id] || { requests: meter(0, null, 'counted'), tokens: meter(0, null, 'counted'), state: 'unknown', note: null }) })), today: world.usageToday || { requests: 12, input_tokens: 40000, output_tokens: 9000 }, recent: [] });
       case '/api/context': return send(world.contextBody);
       case '/api/models/refresh': return send({ ...modelsBody(), changes: world.refreshChanges || ['Groq 20B is ready again.', 'Found Ollama on this PC. Added 1 model.'] });
       case '/api/models/preferences':
@@ -378,10 +378,19 @@ async function fuelMeter() {
   world.usageOverall = { state: 'unknown', headline: 'Study Coach cannot tell how much allowance is left.', percent_left: null, models_ready: 1, models_total: 5, next_reset_at: null };
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForFunction(() => document.querySelector('#fuel-meter .fuel-button')?.dataset.state === 'unknown');
-  assert.equal(await fuel.innerText(), 'Limit not published');
+  assert.equal(await fuel.innerText(), '12 requests today, limit not published');
   assert.equal(await fuel.locator('.fuel-gauge').getAttribute('data-known'), 'false');
-  assert.match(await fuel.getAttribute('aria-label'), /Limit not published/);
-  check('The fuel meter shows percent left when known and "Limit not published" when not, by icon and words as well as colour');
+  assert.match(await fuel.getAttribute('aria-label'), /12 requests today, limit not published/);
+  world.usageToday = { requests: 6, input_tokens: 900, output_tokens: 300 };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.querySelector('#fuel-meter .fuel-text')?.textContent === '6 requests today, limit not published');
+  world.usageToday = { requests: 1, input_tokens: 90, output_tokens: 30 };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.querySelector('#fuel-meter .fuel-text')?.textContent === '1 request today, limit not published');
+  world.usageToday = null;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.querySelector('#fuel-meter .fuel-text')?.textContent === '12 requests today, limit not published');
+  check('The fuel meter shows percent left when known and what was counted with "limit not published" when not, by icon and words as well as colour');
   world.usageOverall = { state: 'ok', headline: 'You have plenty of free allowance left today.', percent_left: 62, models_ready: 1, models_total: 5, next_reset_at: T0 + 7800 };
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForFunction(() => document.querySelector('#fuel-meter .fuel-button')?.dataset.state === 'ok');
