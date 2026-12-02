@@ -4,6 +4,7 @@ use super::*;
 use crate::conductor::{Call, KeySource, Pool, RouterState};
 use crate::engine::discovery::Fetch;
 use crate::engine::providers;
+use crate::engine::router;
 use crate::engine::transport::{Reply, Request as EngineRequest};
 use crate::engine::types::{
     Failure, HttpMeta, Location, ModelEntry, ModelState, Origin, Preference, ProviderKind,
@@ -800,6 +801,15 @@ fn usage_and_the_book_survive_a_restart() {
         "/api/models/preferences",
         Some(json!({"preference":"save"})),
     );
+    let confused = FakeProvider::start(always(200, &[], reply("not json")));
+    let confused_id = connect(&mut app, "Confused", "confused-8b", &confused.endpoint);
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/models/checkup",
+        Some(json!({"id":confused_id})),
+    );
+    assert_eq!(status, 200);
     let directory = app.directory.clone();
     drop(app);
     let mut restarted = App::load(
@@ -812,8 +822,10 @@ fn usage_and_the_book_survive_a_restart() {
     let (_, models) = call(&mut restarted, "GET", "/api/models", None);
     assert_eq!(models["preference"], "save");
     let (_, usage) = call(&mut restarted, "GET", "/api/usage", None);
-    assert_eq!(usage["today"]["requests"], 2);
-    assert_eq!(usage["recent"].as_array().unwrap().len(), 2);
+    assert_eq!(usage["today"]["requests"], 12);
+    assert_eq!(usage["recent"].as_array().unwrap().len(), 12);
+    assert_eq!(usage["recent"][0]["task"], "check-up");
+    assert_eq!(model(&models, &confused_id)["quality"]["basis"], "check-up");
     let meter = usage["models"]
         .as_array()
         .unwrap()
@@ -1173,4 +1185,29 @@ fn provider_payloads_match_the_historical_core_payloads() {
         );
         assert_eq!(rebuilt, historical, "{provider} {model}");
     }
+}
+
+#[test]
+fn a_refresh_ends_finished_rests_and_says_so() {
+    let mut app = test_app();
+    let fake = FakeProvider::start(answering());
+    let id = connect(&mut app, "Rested", "rested-70b", &fake.endpoint);
+    let past = now().saturating_sub(5);
+    app.router.cooldowns.apply(&router::CooldownChange::Set {
+        model_id: id.clone(),
+        until: past,
+        reason: "Rested took a break.".into(),
+        failures: 1,
+    });
+    let nothing = Mutex::new(Vec::new());
+    let silent = ollama_fetch(&nothing, &[]);
+    let silent: &Fetch<'_> = &silent;
+    let body = app.refresh_models(silent).unwrap();
+    assert!(body["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|change| change == "Rested is ready again."));
+    assert_eq!(model(&body, &id)["state"], "ready");
+    finish(app);
 }
