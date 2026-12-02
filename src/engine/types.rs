@@ -384,6 +384,28 @@ impl Failure {
         )
     }
 
+    /// True when the provider says this model cannot hold a chat at all: it is not found,
+    /// or the request is refused as unsupported for chat or completions. A refusal about one
+    /// setting of a request says nothing about the model, so it does not count.
+    pub fn cannot_chat(&self) -> bool {
+        match self {
+            Failure::ModelUnavailable => true,
+            Failure::RequestRejected(text) => {
+                let lower = text.to_ascii_lowercase();
+                [
+                    "not supported",
+                    "unsupported",
+                    "does not support",
+                    "not a chat",
+                ]
+                .iter()
+                .any(|phrase| lower.contains(phrase))
+                    && (lower.contains("chat") || lower.contains("completion"))
+            }
+            _ => false,
+        }
+    }
+
     /// One plain sentence for a learner. It never shows a status code, provider text
     /// or any key material, so the details held by some variants stay out of it.
     pub fn sentence(&self, model_name: &str) -> String {

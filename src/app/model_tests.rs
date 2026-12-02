@@ -2273,3 +2273,144 @@ fn a_provider_without_a_list_is_checked_with_its_starter_and_a_missing_model_is_
     );
     finish(app);
 }
+
+fn discovered_entry(endpoint: &str) -> ModelEntry {
+    ModelEntry {
+        origin: Origin::Discovered,
+        id: "found-nvidia-bigcode/starcoder2-15b".into(),
+        name: "NVIDIA bigcode/starcoder2-15b".into(),
+        ..free_openrouter_entry(endpoint)
+    }
+}
+
+fn conduct_once(entry: &ModelEntry, router: &mut RouterState, usage: &mut UsageLedger) -> bool {
+    let pool = single_pool(entry);
+    let messages = json!([{"role":"user","content":"Say something."}]);
+    let call = plain_call(&messages);
+    let key_of = |_: &ModelEntry| Some(TEST_KEY.to_owned());
+    let (value, _) = conductor::conduct(
+        router,
+        usage,
+        &pool,
+        &call,
+        &SystemClock,
+        &transport::send,
+        &key_of,
+        &|_: &Completion| Err::<usize, String>("not what was asked".into()),
+    );
+    value.is_err()
+}
+
+#[test]
+fn a_found_model_the_provider_refuses_for_chat_is_remembered_and_switched_off() {
+    let refusal = || {
+        always(
+            400,
+            &[],
+            json!({"error":{"message":"This model does not support chat completions."}})
+                .to_string(),
+        )
+    };
+    let provider = FakeProvider::start(refusal());
+    let found = discovered_entry(&provider.endpoint);
+    let mut router = RouterState::new();
+    let mut usage = UsageLedger::new();
+    assert!(conduct_once(&found, &mut router, &mut usage));
+    assert_eq!(provider.count(), 1);
+    let sentence = router.cannot_chat.get(&found.id).expect("remembered");
+    assert!(
+        sentence.contains("cannot hold a study conversation"),
+        "{sentence}"
+    );
+    // The memory is saved with the router file and read back.
+    let restored = RouterState::from_json(&router.to_json()).unwrap();
+    assert_eq!(restored.cannot_chat, router.cannot_chat);
+
+    // A saved model keeps today's behaviour: the same refusal remembers nothing.
+    let provider = FakeProvider::start(refusal());
+    let saved = ModelEntry {
+        origin: Origin::Saved,
+        ..discovered_entry(&provider.endpoint)
+    };
+    let mut router = RouterState::new();
+    assert!(conduct_once(&saved, &mut router, &mut UsageLedger::new()));
+    assert!(router.cannot_chat.is_empty());
+
+    // So does a refusal about one setting of a request.
+    let provider = FakeProvider::start(always(
+        400,
+        &[],
+        json!({"error":{"message":"Unsupported parameter: temperature"}}).to_string(),
+    ));
+    let found = discovered_entry(&provider.endpoint);
+    let mut router = RouterState::new();
+    assert!(conduct_once(&found, &mut router, &mut UsageLedger::new()));
+    assert!(router.cannot_chat.is_empty());
+}
+
+#[test]
+fn a_model_that_cannot_chat_shows_its_sentence_and_a_refresh_does_not_add_it_back() {
+    let mut app = test_app();
+    let asked = Mutex::new(Vec::new());
+    let fetch = ollama_fetch(
+        &asked,
+        &[(
+            "http://127.0.0.1:11434/api/tags",
+            200,
+            json!({"models":[{"name":"tiny-chat:3b"}]}).to_string(),
+        )],
+    );
+    let fetch: &Fetch<'_> = &fetch;
+    app.refresh_models(fetch).unwrap();
+    let id = "found-ollama-tiny-chat:3b";
+    let pool = app.model_pool();
+    let entry = pool
+        .models
+        .iter()
+        .find(|entry| entry.id == id)
+        .unwrap()
+        .clone();
+    app.router.mark_cannot_chat(&entry);
+
+    let (_, body) = call(&mut app, "GET", "/api/models", None);
+    let card = model(&body, id);
+    assert_eq!(card["state"], "disabled", "{card}");
+    assert_eq!(card["enabled"], false);
+    assert!(card["state_reason"]
+        .as_str()
+        .unwrap()
+        .contains("cannot hold a study conversation"));
+
+    let body = app.refresh_models(fetch).unwrap();
+    let card = model(&body, id);
+    assert_eq!(card["state"], "disabled", "{card}");
+    let changes = body["changes"].to_string();
+    assert!(!changes.contains("Added"), "{changes}");
+
+    // Switching it on by hand does not bring it back either.
+    let (_, body) = call(
+        &mut app,
+        "POST",
+        "/api/models/preferences",
+        Some(json!({"enabled": {id: true}})),
+    );
+    assert_eq!(model(&body, id)["state"], "disabled", "{body}");
+    finish(app);
+}
+
+#[test]
+fn an_answer_that_fails_the_output_check_still_counts_the_tokens_the_provider_reported() {
+    let provider = FakeProvider::start(answering());
+    let entry = free_openrouter_entry(&provider.endpoint);
+    let mut router = RouterState::new();
+    let mut usage = UsageLedger::new();
+    assert!(conduct_once(&entry, &mut router, &mut usage));
+    // The failed check is retried once, so the provider answered twice: 20 in and 7 out each.
+    assert_eq!(provider.count(), 2);
+    let body = usage.usage_json(&[entry], now());
+    assert_eq!(body["today"]["input_tokens"], 40, "{body}");
+    assert_eq!(body["today"]["output_tokens"], 14, "{body}");
+    let recent = body["recent"].as_array().unwrap();
+    assert!(recent.iter().all(|event| event["outcome"] == "failed"));
+    assert!(recent.iter().all(|event| event["input_tokens"] == 20));
+}

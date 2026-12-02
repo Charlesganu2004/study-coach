@@ -159,7 +159,9 @@ impl App {
         if pool.models.iter().any(|known| known.id == entry.id) {
             return;
         }
-        entry.enabled = self.router.is_enabled(&entry.id);
+        entry.enabled = self.router.is_enabled(&entry.id)
+            && !(entry.origin == Origin::Discovered
+                && self.router.cannot_chat.contains_key(&entry.id));
         if entry.context_window.is_none() {
             entry.context_window = self.router.context_windows.get(&entry.id).copied();
         }
@@ -457,6 +459,7 @@ impl App {
     /// Forget what the book holds about a model that was removed.
     pub(super) fn forget_model(&mut self, model_id: &str) -> Result<(), (u16, String)> {
         self.router.enabled.remove(model_id);
+        self.router.cannot_chat.remove(model_id);
         self.router.pins.retain(|_, id| id != model_id);
         self.router.context_windows.remove(model_id);
         self.router.discovered.retain(|found| {
@@ -484,7 +487,17 @@ impl App {
         let cooling = resting.or(blocked);
         let name = &entry.name;
         let (state, reason, until) = match base {
-            ModelState::Disabled => ("disabled", Some(format!("{name} is switched off.")), None),
+            ModelState::Disabled => (
+                "disabled",
+                Some(
+                    self.router
+                        .cannot_chat
+                        .get(&entry.id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{name} is switched off.")),
+                ),
+                None,
+            ),
             ModelState::NeedsKey => (
                 "needs-key",
                 Some(format!("{name} needs a key. Add one in Models.")),

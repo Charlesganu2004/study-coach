@@ -16,7 +16,7 @@ use crate::engine::router::{
 };
 use crate::engine::transport::Request;
 use crate::engine::types::{
-    estimate_tokens, Failure, LimitSnapshot, ModelEntry, ModelState, Need, Preference,
+    estimate_tokens, Failure, LimitSnapshot, ModelEntry, ModelState, Need, Origin, Preference,
     ProviderKind, RouteReport, Task, TokenUsage, Window,
 };
 use crate::engine::usage::{Resource, UsageLedger};
@@ -110,6 +110,9 @@ pub struct RouterState {
     /// A model the user wants first for a task, by the task's word.
     pub pins: BTreeMap<String, String>,
     pub discovered: Vec<Discovered>,
+    /// Found models the provider refused as unable to chat, each with the sentence its card
+    /// shows. They stay in the list, switched off, so a refresh never adds them back.
+    pub cannot_chat: BTreeMap<String, String>,
     /// Context windows learned from model lists, for models that are not discovered.
     pub context_windows: BTreeMap<String, u64>,
     pub last_refresh: Option<u64>,
@@ -138,6 +141,7 @@ impl RouterState {
             enabled: BTreeMap::new(),
             pins: BTreeMap::new(),
             discovered: Vec::new(),
+            cannot_chat: BTreeMap::new(),
             context_windows: BTreeMap::new(),
             last_refresh: None,
             seen_runtimes: None,
@@ -149,6 +153,19 @@ impl RouterState {
     /// Models are on unless the user switched one off.
     pub fn is_enabled(&self, model_id: &str) -> bool {
         self.enabled.get(model_id).copied().unwrap_or(true)
+    }
+
+    /// Remember that the provider refused a found model as one that cannot chat. Models
+    /// that came with the app or that the learner added keep their usual behaviour.
+    pub fn mark_cannot_chat(&mut self, model: &ModelEntry) {
+        if model.origin == Origin::Discovered && self.cannot_chat.len() < MAX_ENTRIES {
+            self.cannot_chat.entry(model.id.clone()).or_insert_with(|| {
+                format!(
+                    "{} cannot hold a study conversation, so Study Coach switched it off and will not use it again.",
+                    model.name
+                )
+            });
+        }
     }
 
     /// The text of `router.json`, under 256 KiB.
@@ -177,6 +194,7 @@ impl RouterState {
             "pins": self.pins,
             "cooldowns": self.cooldowns.to_json(),
             "discovered": discovered,
+            "cannot_chat": self.cannot_chat,
             "context_windows": self.context_windows,
             "last_refresh": self.last_refresh,
             "quality": quality,
@@ -254,6 +272,20 @@ impl RouterState {
                 return Err(refuse("a found model appears twice"));
             }
             state.discovered.push(found);
+        }
+
+        if let Some(marked) = root.get("cannot_chat") {
+            let marked = marked
+                .as_object()
+                .filter(|items| items.len() <= MAX_ENTRIES)
+                .ok_or_else(|| refuse("its list of models that cannot chat is too long"))?;
+            for (id, sentence) in marked {
+                let sentence = sentence
+                    .as_str()
+                    .filter(|text| valid_id(id) && !text.is_empty() && text.chars().count() <= 400)
+                    .ok_or_else(|| refuse("a model that cannot chat has no sentence"))?;
+                state.cannot_chat.insert(id.clone(), sentence.to_owned());
+            }
         }
 
         let windows = root
@@ -463,6 +495,11 @@ struct Side {
     /// False when the attempt used nothing of the provider's allowance: the request never
     /// arrived, timed out, or was turned away for a key the provider did not accept.
     counted: bool,
+    /// True when the provider refused the model as one that cannot chat.
+    cannot_chat: bool,
+    /// The tokens the provider reported for a reply, kept for an attempt whose answer then
+    /// failed the output check: the provider counted them all the same.
+    usage: Option<TokenUsage>,
 }
 
 impl Default for Side {
@@ -471,6 +508,8 @@ impl Default for Side {
             snapshot: None,
             refusal: None,
             counted: true,
+            cannot_chat: false,
+            usage: None,
         }
     }
 }
@@ -590,6 +629,7 @@ pub fn execute<T>(
                 Err(failure) => {
                     sides.push(Side {
                         counted: reached_provider(&failure),
+                        cannot_chat: failure.cannot_chat(),
                         ..Side::default()
                     });
                     return Err(failure);
@@ -603,6 +643,8 @@ pub fn execute<T>(
                     .as_ref()
                     .and_then(|failure| refusal_for(failure, &snapshot, &reply.body, now)),
                 counted: failure.as_ref().is_none_or(reached_provider),
+                cannot_chat: failure.as_ref().is_some_and(Failure::cannot_chat),
+                usage: None,
                 snapshot: Some(snapshot),
             });
             if let Some(failure) = failure {
@@ -617,6 +659,9 @@ pub fn execute<T>(
                     input: None,
                     output: None,
                 });
+            if let Some(side) = sides.last_mut() {
+                side.usage = Some(usage.clone());
+            }
             let value = check(&completion).map_err(Failure::FailedCheck)?;
             Ok(Success {
                 value,
@@ -659,10 +704,22 @@ impl<T> Executed<T> {
                     refusal.resets_at,
                 );
             }
+            let mut event = event.clone();
+            if event.outcome == "failed" && event.input_tokens == 0 && event.output_tokens == 0 {
+                if let Some(reported) = side.and_then(|side| side.usage.as_ref()) {
+                    event.input_tokens = reported.input.unwrap_or(0);
+                    event.output_tokens = reported.output.unwrap_or(0);
+                }
+            }
             if side.is_none_or(|side| side.counted) {
-                usage.record(event);
+                usage.record(&event);
             } else {
-                usage.record_uncounted(event);
+                usage.record_uncounted(&event);
+            }
+            if side.is_some_and(|side| side.cannot_chat) {
+                if let Some(model) = self.models.iter().find(|model| model.id == event.model_id) {
+                    router.mark_cannot_chat(model);
+                }
             }
             if let Some(snapshot) = side.and_then(|side| side.snapshot.as_ref()) {
                 usage.apply_snapshot(&event.model_id, snapshot);

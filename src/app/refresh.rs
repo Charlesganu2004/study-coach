@@ -410,6 +410,10 @@ impl App {
         }
 
         self.router.discovered = next;
+        let listed = &self.router.discovered;
+        self.router
+            .cannot_chat
+            .retain(|id, _| listed.iter().any(|found| &found.id == id));
         for (id, window) in windows {
             self.router.context_windows.insert(id, window);
         }
