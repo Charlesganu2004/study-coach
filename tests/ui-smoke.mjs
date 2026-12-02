@@ -104,10 +104,10 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => Boolean(document.activeElement?.matches('button,a,input,select,textarea,summary'))), true);
-  assert.equal(await page.locator('#motion-toggle').isDisabled(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.motion), 'reduced');
   assert.equal(await page.locator('.knowledge-cube').evaluate(node => getComputedStyle(node).animationName), 'none');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.waitForFunction(() => !document.getElementById('motion-toggle').disabled);
+  await page.waitForFunction(() => document.documentElement.dataset.motion === 'full');
   await page.locator('.nav-item[data-page="study"]').click();
   const transforms = await page.locator('.knowledge-cube').evaluate(async node => {
     const before = getComputedStyle(node).transform;
@@ -119,12 +119,12 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.mouse.move(1150, 330);
   await page.screenshot({ path: path.join(evidence, 'desktop-dimensional-ui.png'), fullPage: true });
-  await page.locator('#motion-toggle').click();
-  assert.equal(await page.locator('#motion-toggle').getAttribute('aria-pressed'), 'true');
+  await page.selectOption('#motion-select', 'off');
+  assert.equal(await page.locator('#motion-select').inputValue(), 'off');
   assert.equal(await page.locator('.knowledge-cube').evaluate(node => getComputedStyle(node).animationName), 'none');
   await page.reload();
   await page.waitForFunction(() => document.body.classList.contains('motion-off'));
-  assert.equal(await page.locator('#motion-toggle').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#motion-select').inputValue(), 'off');
   assert.deepEqual(failures, []);
   await writeFile(path.join(evidence, 'ui-verification.json'), JSON.stringify({ checks: ['fresh setup', 'private blank credentials', 'source persistence', 'source text inert', 'Markdown import', 'source removal', 'history empty state', 'dummy key saved without readback', 'local nonsense handling', 'answer fixture rendering', 'quota error fixture', '390px overflow', 'keyboard focus', 'no browser exceptions', 'system reduced motion respected', '3D transform changes during animation', 'high density canvas', 'motion toggle persists after reload'], actual_provider_call: false, screenshot_directory: evidence }, null, 2));
   console.log('PASS: 18 browser checks; real service with labelled answer/error fixtures, 3D motion and accessibility controls.');

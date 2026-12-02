@@ -99,7 +99,7 @@ const checks = [];
 function check(name) { checks.push(name); }
 try {
   browser = await chromium.launch({ headless: true, ...(process.platform === 'win32' ? { channel: 'msedge' } : {}) });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce', deviceScaleFactor: 2 });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce', colorScheme: 'dark', deviceScaleFactor: 2 });
   await context.addInitScript(() => {
     window.print = () => { window.printRequested = true; };
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write: async items => { window.copiedMaterialTypes = items[0].types; window.copiedMaterialHtml = await (await items[0].getType('text/html')).text(); } } });
@@ -291,15 +291,15 @@ try {
   }
   check('390px phone and 3840px desktop layouts: all six screens no overflow, close hit-tested');
   await page.locator('.nav-item[data-page="study"]').click();
-  assert.equal(await page.locator('#motion-toggle').isDisabled(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.motion), 'reduced');
   assert.equal(await page.locator('.knowledge-cube').evaluate(node => getComputedStyle(node).animationName), 'none');
   assert.equal(await page.locator('#depth-field').evaluate(node => node.width >= innerWidth * 2), true);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.waitForFunction(() => !document.getElementById('motion-toggle').disabled);
+  await page.waitForFunction(() => document.documentElement.dataset.motion === 'full');
   const transforms = await page.locator('.knowledge-cube').evaluate(async node => { const before = getComputedStyle(node).transform; await new Promise(resolve => setTimeout(resolve, 80)); return [before, getComputedStyle(node).transform]; });
   assert.notEqual(transforms[0], transforms[1]);
-  await page.locator('#motion-toggle').click();
-  assert.equal(await page.locator('#motion-toggle').getAttribute('aria-pressed'), 'true');
+  await page.selectOption('#motion-select', 'off');
+  assert.equal(await page.locator('#motion-select').inputValue(), 'off');
   await page.reload();
   await page.waitForFunction(() => document.body.classList.contains('motion-off'));
   await page.keyboard.press('Tab');
