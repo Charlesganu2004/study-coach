@@ -30,7 +30,13 @@ function zipEntries(bytes) {
 }
 
 async function navigate(page, name) {
-  await page.locator(`.nav-item[data-page="${name}"]`).click();
+  const tab = page.locator(`.nav-item[data-page="${name}"]`);
+  if (await tab.isVisible()) await tab.click();
+  else {
+    // On a phone the less used pages sit in the menu behind the More tab, as a learner would reach them.
+    await page.locator('#nav-more').click();
+    await page.locator(`.menu-page[data-page="${name}"]`).click();
+  }
   await page.locator(`#page-${name}`).waitFor({ state: 'visible' });
 }
 
