@@ -98,6 +98,24 @@ struct Request {
     body: Vec<u8>,
 }
 
+const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+
+/// Every embedded web file as (path, content type, bytes); "/" is the page shell.
+const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
+    ("/", HTML, include_bytes!("../web/index.html")),
+    ("/app.css", CSS, include_bytes!("../web/app.css")),
+    ("/print.css", CSS, include_bytes!("../web/print.css")),
+    ("/guide.css", CSS, include_bytes!("../web/guide.css")),
+    ("/tutor.css", CSS, include_bytes!("../web/tutor.css")),
+    ("/app.js", JS, include_bytes!("../web/app.js")),
+    ("/guide.js", JS, include_bytes!("../web/guide.js")),
+    ("/navigation.js", JS, include_bytes!("../web/navigation.js")),
+    ("/tutor.js", JS, include_bytes!("../web/tutor.js")),
+    ("/materials.js", JS, include_bytes!("../web/materials.js")),
+];
+
 struct Response {
     status: u16,
     content_type: &'static str,
@@ -604,57 +622,18 @@ impl App {
                 "This request did not come from the local Study Coach session.",
             );
         }
+        if request.method == "GET" {
+            if let Some(&(_, content_type, bytes)) =
+                STATIC_ASSETS.iter().find(|(path, _, _)| *path == request.path)
+            {
+                return Response {
+                    status: 200,
+                    content_type,
+                    body: bytes.to_vec(),
+                };
+            }
+        }
         match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/") => Response {
-                status: 200,
-                content_type: "text/html; charset=utf-8",
-                body: include_str!("../web/index.html").as_bytes().to_vec(),
-            },
-            ("GET", "/app.css") => Response {
-                status: 200,
-                content_type: "text/css; charset=utf-8",
-                body: include_str!("../web/app.css").as_bytes().to_vec(),
-            },
-            ("GET", "/print.css") => Response {
-                status: 200,
-                content_type: "text/css; charset=utf-8",
-                body: include_str!("../web/print.css").as_bytes().to_vec(),
-            },
-            ("GET", "/guide.css") => Response {
-                status: 200,
-                content_type: "text/css; charset=utf-8",
-                body: include_bytes!("../web/guide.css").to_vec(),
-            },
-            ("GET", "/guide.js") => Response {
-                status: 200,
-                content_type: "text/javascript; charset=utf-8",
-                body: include_bytes!("../web/guide.js").to_vec(),
-            },
-            ("GET", "/navigation.js") => Response {
-                status: 200,
-                content_type: "text/javascript; charset=utf-8",
-                body: include_bytes!("../web/navigation.js").to_vec(),
-            },
-            ("GET", "/tutor.css") => Response {
-                status: 200,
-                content_type: "text/css; charset=utf-8",
-                body: include_bytes!("../web/tutor.css").to_vec(),
-            },
-            ("GET", "/tutor.js") => Response {
-                status: 200,
-                content_type: "text/javascript; charset=utf-8",
-                body: include_bytes!("../web/tutor.js").to_vec(),
-            },
-            ("GET", "/app.js") => Response {
-                status: 200,
-                content_type: "text/javascript; charset=utf-8",
-                body: include_str!("../web/app.js").as_bytes().to_vec(),
-            },
-            ("GET", "/materials.js") => Response {
-                status: 200,
-                content_type: "text/javascript; charset=utf-8",
-                body: include_str!("../web/materials.js").as_bytes().to_vec(),
-            },
             ("GET", "/api/state") => Response::json(200, self.state()),
             ("GET", "/api/history") => Response::json(200, json!({"entries":self.history})),
             ("GET", "/api/materials") => Response::json(200, json!({"entries":self.materials})),
