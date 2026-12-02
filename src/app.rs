@@ -623,8 +623,9 @@ impl App {
             );
         }
         if request.method == "GET" {
-            if let Some(&(_, content_type, bytes)) =
-                STATIC_ASSETS.iter().find(|(path, _, _)| *path == request.path)
+            if let Some(&(_, content_type, bytes)) = STATIC_ASSETS
+                .iter()
+                .find(|(path, _, _)| *path == request.path)
             {
                 return Response {
                     status: 200,
@@ -793,50 +794,51 @@ impl App {
             ));
         }
         let conversations = tutor::messages(body, ids, |text| self.contains_secret(text))?;
-        let replies =
-            std::thread::scope(|scope| {
-                let mut calls = Vec::with_capacity(ids.len());
-                for (id, messages) in ids.iter().zip(conversations) {
-                    let profile = self.profile(id)?;
-                    let settings = self.model_settings(profile);
-                    let connection = self.connections.credentials(id);
-                    let description =
-                        json!({"profile":id,"name":profile["name"],"model":settings.model});
-                    calls.push((
-                        description,
-                        scope.spawn(move || {
-                            core::converse(messages, &settings, connection)
-                                .map(|completion| completion.text)
-                        }),
-                    ));
-                }
-                let mut replies = Vec::with_capacity(calls.len());
-                for (mut reply, worker) in calls {
-                    let result = worker
-                        .join()
-                        .unwrap_or_else(|_| Err("The tutor request was interrupted.".into()));
-                    match result {
-                        Ok(text) if self.contains_secret(&text) => reply["error"] = json!(
+        let replies = std::thread::scope(|scope| {
+            let mut calls = Vec::with_capacity(ids.len());
+            for (id, messages) in ids.iter().zip(conversations) {
+                let profile = self.profile(id)?;
+                let settings = self.model_settings(profile);
+                let connection = self.connections.credentials(id);
+                let description =
+                    json!({"profile":id,"name":profile["name"],"model":settings.model});
+                calls.push((
+                    description,
+                    scope.spawn(move || {
+                        core::converse(messages, &settings, connection)
+                            .map(|completion| completion.text)
+                    }),
+                ));
+            }
+            let mut replies = Vec::with_capacity(calls.len());
+            for (mut reply, worker) in calls {
+                let result = worker
+                    .join()
+                    .unwrap_or_else(|_| Err("The tutor request was interrupted.".into()));
+                match result {
+                    Ok(text) if self.contains_secret(&text) => {
+                        reply["error"] = json!(
                             "This tutor response contained a saved credential and was suppressed."
-                        ),
-                        Ok(text) if text.trim().is_empty() => {
-                            reply["error"] =
-                                json!("The model returned an empty reply. Try a shorter question.")
-                        }
-                        Ok(text) if text.len() > tutor::MAX_REPLY => {
-                            reply["error"] =
-                                json!("The response was too long. Ask for a shorter explanation.")
-                        }
-                        Ok(text) => reply["content"] = json!(text.trim()),
-                        Err(error) if self.contains_secret(&error) => {
-                            reply["error"] = json!("Provider request failed.")
-                        }
-                        Err(error) => reply["error"] = json!(error),
+                        )
                     }
-                    replies.push(reply);
+                    Ok(text) if text.trim().is_empty() => {
+                        reply["error"] =
+                            json!("The model returned an empty reply. Try a shorter question.")
+                    }
+                    Ok(text) if text.len() > tutor::MAX_REPLY => {
+                        reply["error"] =
+                            json!("The response was too long. Ask for a shorter explanation.")
+                    }
+                    Ok(text) => reply["content"] = json!(text.trim()),
+                    Err(error) if self.contains_secret(&error) => {
+                        reply["error"] = json!("Provider request failed.")
+                    }
+                    Err(error) => reply["error"] = json!(error),
                 }
-                Ok::<_, (u16, String)>(replies)
-            })?;
+                replies.push(reply);
+            }
+            Ok::<_, (u16, String)>(replies)
+        })?;
         Ok(json!({"replies":replies}))
     }
 
