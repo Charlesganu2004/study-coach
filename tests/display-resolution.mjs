@@ -211,8 +211,7 @@ try {
       for (let node = main; node; node = node.parentElement) zooms.push(getComputedStyle(node).zoom);
       const home = document.getElementById('page-study');
       const grid = getComputedStyle(home).gridTemplateColumns;
-      const studyStyle = getComputedStyle(document.querySelector('.study-grid'));
-      const study = studyStyle.display === 'contents' ? 'stacked' : studyStyle.gridTemplateColumns;
+      const study = grid;
       const art = document.querySelector('.studio-art').getBoundingClientRect();
       const body = parseFloat(getComputedStyle(document.body).fontSize);
       const texts = Array.from(document.querySelectorAll('body *')).filter(node => node.offsetParent && !node.closest('[aria-hidden="true"]') && Array.from(node.childNodes).some(child => child.nodeType === 3 && child.textContent.trim())).map(node => ({ name: node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + '.' + String(node.className).split(' ').join('.'), size: parseFloat(getComputedStyle(node).fontSize) }));
@@ -247,7 +246,7 @@ try {
     if (width <= 390) {
       const phone = await page.evaluate(() => {
         const box = selector => document.querySelector(selector).getBoundingClientRect();
-        const tops = new Set(Array.from(document.querySelectorAll('.nav-item')).map(item => item.offsetTop));
+        const tops = new Set(Array.from(document.querySelectorAll('.nav-item')).filter(item => item.offsetParent !== null).map(item => item.offsetTop));
         return { chrome: box('.sidebar').height + box('.topbar').height, navRows: tops.size, questionBottom: box('#question').bottom, viewport: innerHeight };
       });
       assert.equal(phone.navRows, 1, `Navigation wraps onto ${phone.navRows} rows at ${width}.`);
@@ -258,7 +257,7 @@ try {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `horizontal scroll on ${target} at ${width}`);
         if (target === 'tutor') {
           const send = await page.evaluate(() => ({ bottom: document.getElementById('tutor-send').getBoundingClientRect().bottom, viewport: innerHeight }));
-          assert.ok(send.bottom <= send.viewport, `Tutor Send button ends at ${Math.round(send.bottom)}px, below the ${send.viewport}px first screen at ${width}.`);
+          assert.ok(send.bottom <= send.viewport - 56, `Tutor Send button ends at ${Math.round(send.bottom)}px, below the ${send.viewport}px first screen (less the tab bar) at ${width}.`);
         }
       }
     }
@@ -458,7 +457,7 @@ try {
   const requiredReading = ['.answer-text', '.home-intro', '.source-item p', '.material-section p', '.quiz-solution p', '.quiz-feedback p', '.page-heading > p', '.tutor-reply p', '.tutor-question p', '#quiz-question', '.citation blockquote'];
   const verify = async (page, label, reading) => {
     await settle(page);
-    assert.equal(await page.locator('.nav-item.active').count(), 1, `${label}: more than one navigation item looks active`);
+    assert.equal(await page.locator('.nav-item.active:visible').count(), 1, `${label}: more than one navigation item looks active`);
     const colours = await page.evaluate(pageAllContrast);
     assert.ok(colours.measured > 10, `${label}: only ${colours.measured} pieces of text were measured`);
     assert.equal(colours.failures.length, 0, `${label}: text below the contrast floor ${JSON.stringify(colours.failures.slice(0, 6))}`);

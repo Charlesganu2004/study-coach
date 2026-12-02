@@ -6,14 +6,15 @@
   --font-body: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-display: Georgia, "Times New Roman", serif;
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  --fs-xs:   clamp(0.75rem,  0.739rem + 0.0423vw, 0.875rem);
-  --fs-sm:   clamp(0.875rem, 0.864rem + 0.0423vw, 1rem);
-  --fs-base: clamp(1rem,     0.979rem + 0.0846vw, 1.25rem);
-  --fs-lg:   clamp(1.125rem, 1.094rem + 0.1268vw, 1.5rem);
-  --fs-h3:   clamp(1.25rem,  1.199rem + 0.2114vw, 1.875rem);
-  --fs-h2:   clamp(1.625rem, 1.533rem + 0.3805vw, 2.75rem);
-  --fs-h1:   clamp(2.125rem, 1.5rem + 2.4vw, 5rem);
-  --fs-hero: clamp(2.5rem, 1.2rem + 3.4vw, 5rem);
+  --text-scale: 1;
+  --fs-xs:   max(12px, calc(clamp(0.75rem,  0.739rem + 0.0423vw, 0.875rem) * var(--text-scale)));
+  --fs-sm:   calc(clamp(0.875rem, 0.864rem + 0.0423vw, 1rem) * var(--text-scale));
+  --fs-base: calc(clamp(1rem,     0.979rem + 0.0846vw, 1.25rem) * var(--text-scale));
+  --fs-lg:   calc(clamp(1.125rem, 1.094rem + 0.1268vw, 1.5rem) * var(--text-scale));
+  --fs-h3:   calc(clamp(1.25rem,  1.199rem + 0.2114vw, 1.875rem) * var(--text-scale));
+  --fs-h2:   calc(clamp(1.625rem, 1.533rem + 0.3805vw, 2.75rem) * var(--text-scale));
+  --fs-h1:   calc(clamp(2.125rem, 1.5rem + 2.4vw, 5rem) * var(--text-scale));
+  --fs-hero: calc(clamp(2.5rem, 1.2rem + 3.4vw, 5rem) * var(--text-scale));
   --measure: 66ch;
   --radius: var(--radius-3);
   --small-radius: var(--radius-2);
@@ -173,6 +174,10 @@
 @media (min-width: 2200px) { :root { --container: 115rem; } }
 @media (min-width: 3000px) { :root { --container: 150rem; } }
 @media (min-width: 4200px) { :root { --container: 200rem; } }
+
+/* The text size control scales the type tokens only, so tap targets and spacing stay as they are. */
+:root[data-text-size="small"] { --text-scale: 0.9; }
+:root[data-text-size="large"] { --text-scale: 1.15; }
 
 @media (pointer: coarse), (max-width: 999px) {
   :root { --target: 2.75rem; --target-min: 44px; }

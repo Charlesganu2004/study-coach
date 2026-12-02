@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const app = { state: null, page: 'study', answer: null, quiz: null, busy: false, closing: false, closed: false };
 const pages = ['study', 'tutor', 'quiz', 'materials', 'notes', 'history', 'settings'];
+const morePages = ['tutor', 'history', 'settings'];
 const labels = { study: 'Home', tutor: 'Tutor chat', quiz: 'Practice test', materials: 'Study materials', notes: 'My notes', history: 'Past questions', settings: 'Models' };
 const byteLength = text => new TextEncoder().encode(text).length;
 
@@ -23,6 +24,18 @@ function showFailure(id, error, retry) {
   if (error.status === 503 && window.renderUnavailable) window.renderUnavailable($(id), error, retry);
   else message(id, error.message, true);
 }
+// A model service's status code never reaches the screen: it becomes a sentence and a next step.
+function plainError(text) {
+  const match = /Provider HTTP (\d{3})\b[^.]*\./.exec(text);
+  if (!match) return text;
+  const code = Number(match[1]);
+  const sentence = code === 429 ? 'This model has reached its free limit for now. Wait a little while, or add another free model in Models.'
+    : code === 401 || code === 403 ? 'The model did not accept your key. Check it in Models, then save a new one.'
+    : code === 404 ? 'The model was not found. Check its name in Models.'
+    : code >= 500 ? 'The model service had a problem. Try again in a moment, or add another model in Models.'
+    : 'The model could not answer. Try again, or choose another model in Models.';
+  return text.replace(match[0], sentence);
+}
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (options.method && options.method !== 'GET') headers['X-Coach-Token'] = app.state?.csrf_token || '';
@@ -33,10 +46,8 @@ async function api(path, options = {}) {
   try { data = await response.json(); }
   catch { throw new Error('The local app returned an unreadable response. Restart the app and try again.'); }
   if (!response.ok) {
-    let detail = data.error || `The request could not be completed (${response.status}).`;
-    if (/HTTP 429/.test(detail)) detail += ' Wait for your quota to reset, shorten your notes, or add another free model in Models.';
-    else if (/HTTP (401|403)/.test(detail)) detail += ' Check your key and model access in your provider console, then save a replacement key in Models.';
-    else if (/timed out/i.test(detail)) detail += ' Try again when your connection is stable, or add another model in Models.';
+    let detail = plainError(data.error || 'The request could not be completed. Try again in a moment.');
+    if (/timed out/i.test(detail)) detail += ' Try again when your connection is stable, or add another model in Models.';
     const failure = new Error(detail);
     failure.status = response.status;
     failure.reason = typeof data.reason === 'string' ? data.reason : null;
@@ -45,30 +56,73 @@ async function api(path, options = {}) {
   }
   return data;
 }
+// The service catalogue names a catch-all entry in developer words; the page says it plainly.
+function plainService(label) { return String(label ?? '').replace('Other OpenAI-compatible service', 'Another service'); }
+// Provider text counts in tokens; a learner reads words, and a token is about three quarters of one.
+function plainWords(text) {
+  return String(text ?? '').replace(/(\d[\d,]*)\s+tokens/g, (_, count) => `about ${Math.round(Number(count.replace(/,/g, '')) * 0.75).toLocaleString('en-US')} words`).replace(/\btokens?\b/gi, 'words');
+}
 function profileId(profile) { return profile.id || profile.name; }
-function providerLabel(profile) { return profile?.provider_label || ({ groq: 'Groq', nvidia: 'NVIDIA' })[profile?.provider] || 'Custom'; }
+function providerLabel(profile) { return plainService(profile?.provider_label) || ({ groq: 'Groq', nvidia: 'NVIDIA' })[profile?.provider] || 'Custom'; }
 function hasKey(profile) { return Boolean(profile && (profile.key_configured || profile.requires_key === false || app.state?.keys[profile.provider])); }
 function setConnection() { window.updateModelStatus?.(); }
+function sourceCountText(count) { return `${count} ${count === 1 ? 'note' : 'notes'}`; }
+
+// What a learner sees before any note exists: two ways to start, with no data they did not choose.
+function startActions() {
+  const row = element('div', null, 'empty-actions');
+  const own = element('button', 'Add my own notes', 'button small');
+  own.type = 'button';
+  own.addEventListener('click', () => navigate('notes'));
+  const samples = element('button', 'Try it with sample notes', 'text-button');
+  samples.type = 'button';
+  samples.addEventListener('click', () => addSampleNotes(samples));
+  row.append(own, samples);
+  return row;
+}
+async function addSampleNotes(button) {
+  button.disabled = true;
+  try {
+    const data = await api('/api/sources/sample', { method: 'POST', body: '{}' });
+    app.state.sources = data.sources;
+    renderSources();
+    message('note-message', 'Sample notes added. Remove them any time with Remove sample notes.');
+  } catch (error) { message('note-message', error.message, true); button.disabled = false; }
+}
+async function removeSampleNotes() {
+  $('remove-samples').disabled = true;
+  try {
+    const data = await api('/api/sources/sample', { method: 'DELETE' });
+    app.state.sources = data.sources;
+    renderSources();
+    message('note-message', 'Sample notes removed. Your own notes were not touched.');
+  } catch (error) { message('note-message', error.message, true); }
+  finally { $('remove-samples').disabled = false; }
+}
 function renderSources() {
   const sources = app.state.sources;
+  const samples = sources.filter(source => source.sample).length;
   $('note-count').textContent = sources.length;
-  $('source-total').textContent = `${sources.length} source${sources.length === 1 ? '' : 's'}`;
+  $('source-total').textContent = sourceCountText(sources.length);
+  $('remove-samples').hidden = samples === 0;
   $('context-sources').replaceChildren();
   $('note-list').replaceChildren();
   if (!sources.length) {
-    $('context-sources').append(element('p', 'Add your first source in My notes, then ask a question.', 'empty-list'));
-    $('note-list').append(element('p', 'No sources yet. Paste a passage or import your first text file.', 'empty-list'));
+    $('context-sources').append(element('p', 'You have no notes yet. Add your own, or look around with a few sample notes first.', 'empty-list'), startActions());
+    $('note-list').append(element('p', 'No notes yet. Paste a passage or import a file, or try it with sample notes.', 'empty-list'), startActions());
   }
   for (const source of sources) {
     const item = element('details', null, 'source-item');
     const summary = element('summary');
     summary.append(element('span', source.id, 'source-id'), element('span', source.title));
+    if (source.sample) summary.append(element('span', 'Sample', 'sample-tag'));
     item.append(summary, element('p', source.text));
     $('context-sources').append(item);
     const detail = element('details', null, 'note-detail');
     const heading = element('summary');
     heading.append(element('span', source.id, 'source-id'), document.createTextNode(source.title));
-    const remove = element('button', 'Remove source', 'text-button danger-button');
+    if (source.sample) heading.append(element('span', 'Sample', 'sample-tag'));
+    const remove = element('button', 'Remove note', 'text-button danger-button');
     remove.type = 'button';
     remove.addEventListener('click', async () => {
       if (!window.confirm(`Remove “${source.title}” from this computer? Saved past answers will remain.`)) return;
@@ -84,73 +138,100 @@ function renderSources() {
   }
   renderSourcePickers();
   window.sourcesChanged?.();
+  window.updateGuide?.();
 }
 
+// Which notes a test or a set of study materials uses. Until the learner changes anything, every
+// saved note is ticked. After that the ticks are exactly the learner's choice: a ticked box is
+// always used, a note without a tick never is, and the count is said in words.
 const sourcePickerState = new Map();
+
+function pickerSelection(prefix) {
+  const available = app.state.sources.map(source => source.id);
+  let selection = sourcePickerState.get(prefix);
+  if (!selection) {
+    selection = { ids: new Set(available), touched: false };
+    sourcePickerState.set(prefix, selection);
+  }
+  selection.ids = new Set(selection.touched ? [...selection.ids].filter(id => available.includes(id)) : available);
+  return selection;
+}
 
 function renderSourcePickers() {
   if (!app.state) return;
+  const sources = app.state.sources;
   for (const prefix of ['quiz', 'material']) {
     const container = $(`${prefix}-source-picker`);
     if (!container) continue;
-    let selection = sourcePickerState.get(prefix);
-    if (!selection) {
-      selection = { all: true, ids: new Set(app.state.sources.map(source => source.id)) };
-      sourcePickerState.set(prefix, selection);
+    const selection = pickerSelection(prefix);
+    container.replaceChildren(element('legend', prefix === 'quiz' ? 'Notes for this test' : 'Notes for these materials'));
+    if (!sources.length) {
+      container.append(element('p', 'You have no notes yet. Add some first.', 'field-hint'), startActions());
+      continue;
     }
-    const available = new Set(app.state.sources.map(source => source.id));
-    if (selection.all) selection.ids = new Set(available);
-    selection.ids = new Set([...selection.ids].filter(id => available.has(id)));
-    container.replaceChildren(element('legend', prefix === 'quiz' ? 'Sources for this test' : 'Sources for these materials'));
     const allLabel = element('label', null, 'source-choice source-toggle');
     const all = element('input');
-    all.type = 'checkbox'; all.id = `${prefix}-use-all-sources`; all.checked = selection.all;
-    allLabel.append(all, document.createTextNode(`Use all ${app.state.sources.length} saved sources`));
+    all.type = 'checkbox'; all.id = `${prefix}-use-all-sources`;
+    allLabel.append(all, element('span', 'Use all saved notes'));
+    const count = element('p', null, 'source-count');
+    count.id = `${prefix}-source-count`;
+    count.setAttribute('role', 'status');
     const options = element('div', null, 'source-options');
-    options.id = `${prefix}-source-options`; options.hidden = selection.all;
+    options.id = `${prefix}-source-options`;
     const actions = element('div', null, 'source-picker-actions');
-    for (const [label, select] of [['Select all', true], ['Clear', false]]) {
+    const boxes = [];
+    const sync = () => {
+      const chosen = selection.ids.size;
+      all.checked = chosen === sources.length;
+      boxes.forEach(box => { box.checked = selection.ids.has(box.value); });
+      count.textContent = chosen
+        ? `Using ${chosen} of ${sources.length} notes`
+        : `Using 0 of ${sources.length} notes. Pick the notes you want to use.`;
+    };
+    const choose = ids => { selection.touched = true; selection.ids = new Set(ids); sync(); };
+    for (const [label, ids] of [['Select all', () => sources.map(source => source.id)], ['Clear', () => []]]) {
       const button = element('button', label, 'text-button');
       button.type = 'button';
-      button.addEventListener('click', () => {
-        selection.all = false;
-        selection.ids = new Set(select ? app.state.sources.map(source => source.id) : []);
-        renderSourcePickers();
-        $(`${prefix}-source-picker`).querySelectorAll('.source-picker-actions button')[select ? 0 : 1].focus();
-      });
+      button.addEventListener('click', () => choose(ids()));
       actions.append(button);
     }
+    all.addEventListener('change', () => choose(all.checked ? sources.map(source => source.id) : []));
     const list = element('div', null, 'source-options-list');
-    for (const [index, source] of app.state.sources.entries()) {
+    for (const [index, source] of sources.entries()) {
       const label = element('label', null, 'source-choice');
       const checkbox = element('input');
       checkbox.type = 'checkbox'; checkbox.id = `${prefix}-selected-source-${index}`;
-      checkbox.value = source.id; checkbox.checked = selection.ids.has(source.id);
-      checkbox.addEventListener('change', () => checkbox.checked ? selection.ids.add(source.id) : selection.ids.delete(source.id));
-      label.append(checkbox, element('span', `${source.id} · ${source.title}`));
+      checkbox.value = source.id;
+      checkbox.addEventListener('change', () => {
+        selection.touched = true;
+        if (checkbox.checked) selection.ids.add(source.id); else selection.ids.delete(source.id);
+        sync();
+      });
+      boxes.push(checkbox);
+      label.append(checkbox, element('span', source.title));
       list.append(label);
     }
-    if (!app.state.sources.length) list.append(element('p', 'Add or import source notes first.', 'field-hint'));
-    all.addEventListener('change', () => { selection.all = all.checked; options.hidden = selection.all; });
-    options.append(actions, list, element('p', 'Only checked sources are sent to the model. Choose at least one.', 'field-hint'));
-    container.append(allLabel, options);
+    options.append(actions, list);
+    container.append(allLabel, count, options);
+    sync();
   }
 }
 
 function sourceSelectionRequest(prefix) {
   const selection = sourcePickerState.get(prefix);
-  if (!selection || selection.all) return {};
-  const source_ids = [...selection.ids];
-  if (!source_ids.length) throw new Error('Choose at least one source, or turn on Use all saved sources.');
+  const source_ids = app.state.sources.map(source => source.id).filter(id => selection ? selection.ids.has(id) : true);
+  if (!source_ids.length) throw new Error('Pick at least one note to use.');
   return { source_ids };
 }
+
 function renderState(state) {
   app.state = state;
   window.renderHomeGuide?.(state.guide_visible ?? true);
   window.renderTutorState?.(state);
   $('groq-key-state').textContent = state.keys.groq ? 'Saved' : 'Not set';
   $('nvidia-key-state').textContent = state.keys.nvidia ? 'Saved' : 'Not set';
-  $('key-location').textContent = `Saved in ${state.data_dir} as .env. Access is limited to your local account where supported.`;
+  const folder = String(state.data_dir || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Study Coach';
+  $('key-location').textContent = `Saved on this computer, in the “${folder}” folder, in a private file named .env.`;
   $('version').textContent = state.version ? `Version ${state.version}` : '';
   renderSources();
   setConnection();
@@ -169,6 +250,11 @@ async function navigate(page, focus = true, historyMode = 'push') {
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   }
   $('page-label').textContent = labels[page];
+  $('nav-more').classList.toggle('active', morePages.includes(page));
+  for (const link of document.querySelectorAll('.menu-page')) {
+    if (link.dataset.page === page) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  }
+  window.closeMenu?.();
   document.title = labels[page] + ' | Study Coach';
   document.body.classList.toggle('exam-mode', page === 'quiz' && Boolean(app.quiz));
   const hash = page === 'study' ? '#home' : '#' + page;
@@ -202,7 +288,6 @@ function renderConnections() {
     const row = element('article', null, 'connection-row');
     const details = element('div', null, 'connection-details');
     details.append(element('h3', profile.name || profile.model), element('p', `${providerLabel(profile)} · ${profile.model}`));
-    if (profile.endpoint) details.append(element('small', profile.endpoint));
     const remove = element('button', 'Remove', 'text-button danger-button');
     remove.type = 'button';
     remove.setAttribute('aria-label', `Remove ${profile.name || profile.model}`);
@@ -220,7 +305,7 @@ function renderConnections() {
   const previousProvider = $('connection-provider').value;
   $('connection-provider').replaceChildren();
   for (const provider of app.state.providers || []) {
-    const option = element('option', provider.label);
+    const option = element('option', provider.id === 'custom' ? 'Another service' : provider.label);
     option.value = provider.id;
     $('connection-provider').append(option);
   }
@@ -280,7 +365,7 @@ async function startQuiz(topic) {
   try {
     const session = await api('/api/quiz', { method: 'POST', body: JSON.stringify({ topic: topic.trim(), count, type, instructions, ...sourceScope }) });
     if (!session.id || !Array.isArray(session.questions) || !session.questions.length || session.questions.some(question => !question.id || typeof question.question !== 'string')) throw new Error('The model did not return a usable test. Try another topic.');
-    app.quiz = { session, index: 0, results: [] };
+    app.quiz = { session, index: 0, results: [], details: [] };
     $('quiz-setup').hidden = true;
     $('quiz-model').textContent = 'Feedback checks your answer against the notes. Review the source passages when in doubt.';
     window.showRouteChip?.('quiz-route', session.route);
@@ -333,7 +418,7 @@ function renderQuizQuestion() {
   $('quiz-exam').scrollIntoView({ block: 'start' });
 }
 
-function renderQuizFeedback(result) {
+function renderQuizFeedback(result, answer = '') {
   if (!['correct', 'close', 'incorrect'].includes(result.status) || typeof result.feedback !== 'string') throw new Error('The model returned unreadable feedback. Your answer has not been marked. Try again.');
   if (result.status === 'incorrect' && (typeof result.solution !== 'string' || !result.solution.trim())) throw new Error('The solution could not be loaded. Your answer has not been marked. Try again.');
   const close = result.status === 'close';
@@ -346,6 +431,7 @@ function renderQuizFeedback(result) {
   $('retry-quiz-answer').hidden = !close;
   if (!close) {
     app.quiz.results[app.quiz.index] = result.status;
+    app.quiz.details[app.quiz.index] = { answer, solution: result.solution || '', citations: result.citations || [] };
     $('quiz-answer').disabled = true;
     $('quiz-choices').querySelectorAll('input').forEach(input => { input.disabled = true; });
     $('check-quiz-answer').hidden = true;
@@ -377,7 +463,7 @@ async function submitQuizAnswer(reveal = false) {
   $('quiz-checking').hidden = false;
   try {
     const result = await api(reveal ? '/api/quiz/solution' : '/api/quiz/grade', { method: 'POST', body: JSON.stringify({ quiz_id: app.quiz.session.id, question_id: app.quiz.session.questions[app.quiz.index].id, ...(reveal ? {} : { answer }) }) });
-    renderQuizFeedback(result);
+    renderQuizFeedback(result, reveal ? '' : answer);
     window.showRouteChip?.('quiz-feedback-route', result.route);
     window.afterModelCall?.(result.route);
   } catch (error) { showFailure('quiz-error', error, () => submitQuizAnswer(reveal)); }
@@ -385,15 +471,29 @@ async function submitQuizAnswer(reveal = false) {
 }
 
 function finishQuiz() {
-  const { session, results } = app.quiz;
+  const { session, results, details } = app.quiz;
   const correct = results.filter(status => status === 'correct').length;
+  $('retry-missed').hidden = correct === session.questions.length;
   $('quiz-exam').hidden = true;
   $('quiz-summary').hidden = false;
   $('quiz-summary-text').textContent = `${correct} of ${session.questions.length} correct. ${session.questions.length - correct} to revisit. Use your notes to work through anything that needs another look.`;
   $('quiz-summary-results').replaceChildren();
   session.questions.forEach((question, index) => {
     const row = element('div', null, `summary-result ${results[index]}`);
-    row.append(element('span', results[index] === 'correct' ? '✓ Correct' : '× Review'), element('p', question.question));
+    const body = element('div', null, 'summary-detail');
+    body.append(element('p', question.question, 'summary-question'));
+    if (results[index] !== 'correct') {
+      const detail = details[index] || { answer: '', solution: '', citations: [] };
+      body.append(element('p', detail.answer ? `Your answer: ${detail.answer}` : 'You looked at the solution.', 'summary-yours'));
+      body.append(element('p', `The right answer: ${detail.solution}`, 'summary-right'));
+      for (const citation of detail.citations) {
+        const source = app.state.sources.find(item => item.id === citation.source_id);
+        const figure = element('figure', null, 'citation');
+        figure.append(element('blockquote', citation.quote), element('figcaption', `${citation.source_id} · ${source?.title || 'Saved note'}`));
+        body.append(figure);
+      }
+    }
+    row.append(element('span', results[index] === 'correct' ? '✓ Correct' : '× Review'), body);
     $('quiz-summary-results').append(row);
   });
   $('quiz-summary-title').setAttribute('tabindex', '-1');
@@ -478,6 +578,11 @@ async function loadQuizProgress() {
   } catch (error) { message('quiz-progress-message', error.message, true); }
   finally { $('refresh-progress').disabled = false; }
 }
+// Brings a result into view and tells screen readers where it is.
+function bringIntoView(node, focusTarget) {
+  node.scrollIntoView({ block: 'start', behavior: studyDisplay.motion === 'full' ? 'smooth' : 'auto' });
+  if (focusTarget) { focusTarget.tabIndex = -1; focusTarget.focus({ preventScroll: true }); }
+}
 function showAnswer(result) {
   const output = result.output;
   if (!output || typeof output.answer !== 'string') throw new Error('No usable answer was returned. Try a shorter question.');
@@ -501,6 +606,7 @@ function showAnswer(result) {
   const latency = Number.isFinite(result.latency_ms) ? `${(result.latency_ms / 1000).toFixed(2)} s` : '';
   window.showRouteChip?.('answer-route', result.route);
   $('answer-meta').textContent = [result.route ? '' : result.model, latency].filter(Boolean).join(' · ');
+  if (!$('page-study').hidden) bringIntoView($('answer-card'), $('answer-heading'));
 }
 async function loadHistory() {
   const list = $('history-list');
@@ -557,6 +663,22 @@ $('next-quiz-question').addEventListener('click', () => {
   if (app.quiz.index + 1 === app.quiz.session.questions.length) finishQuiz();
   else { app.quiz.index++; message('quiz-error', ''); renderQuizQuestion(); }
 });
+$('retry-missed').addEventListener('click', async () => {
+  if (app.busy || !app.quiz) return;
+  const { session, results } = app.quiz;
+  const ids = session.questions.filter((_, index) => results[index] !== 'correct').map(question => question.id);
+  if (!ids.length) return;
+  setQuizBusy(true);
+  message('quiz-error', '');
+  try {
+    const next = await api('/api/quiz/retry', { method: 'POST', body: JSON.stringify({ quiz_id: session.id, question_ids: ids }) });
+    if (!next.id || !Array.isArray(next.questions) || !next.questions.length) throw new Error('The missed questions could not be loaded. Start a new test.');
+    app.quiz = { session: next, index: 0, results: [], details: [] };
+    $('quiz-summary').hidden = true;
+    renderQuizQuestion();
+  } catch (error) { message('quiz-error', error.message, true); }
+  finally { setQuizBusy(false); }
+});
 $('restart-quiz').addEventListener('click', () => {
   app.quiz = null;
   $('quiz-summary').hidden = true;
@@ -592,7 +714,7 @@ $('add-connection-form').addEventListener('submit', async event => {
     endpoint: $('connection-endpoint').value.trim(),
     api_key: $('connection-key').value.trim(),
   };
-  if (!payload.name || !payload.model || !payload.endpoint) { message('add-connection-message', 'Add a connection name, model ID, and chat completions URL.', true); return; }
+  if (!payload.name || !payload.model || !payload.endpoint) { message('add-connection-message', 'Add a name, the model name and the service address.', true); return; }
   $('add-connection').disabled = true;
   message('add-connection-message', '');
   try {
@@ -611,6 +733,7 @@ $('question-form').addEventListener('submit', async event => {
   if (!question) { message('answer-error', 'Write a question first, or choose one of the suggestions.', true); $('question').focus(); return; }
   if (byteLength(question) > 4000) { message('answer-error', 'Keep your question within 4,000 bytes. Try asking about one idea at a time.', true); return; }
   if (quizIntent(question)) { await startQuiz(question); return; }
+  if (!app.state.sources.length) { message('answer-error', 'Add some notes first, then ask your question. You can use My notes, or try it with sample notes.', true); return; }
   app.busy = true;
   $('ask-button').disabled = true;
   $('ask-button').textContent = 'Reading your notes…';
@@ -619,11 +742,12 @@ $('question-form').addEventListener('submit', async event => {
   $('answer-card').hidden = true;
   $('answer-empty').hidden = true;
   message('answer-error', '');
+  $('answer-loading').scrollIntoView({ block: 'nearest' });
   try {
     const result = await api('/api/answer', { method: 'POST', body: JSON.stringify({ question }) });
     showAnswer(result);
     window.afterModelCall?.(result.route);
-  } catch (error) { showFailure('answer-error', error, () => $('question-form').requestSubmit()); }
+  } catch (error) { showFailure('answer-error', error, () => $('question-form').requestSubmit()); bringIntoView($('answer-error')); }
   finally {
     app.busy = false;
     $('ask-button').disabled = false;
@@ -715,13 +839,23 @@ $('copy-answer').addEventListener('click', async () => {
     setTimeout(() => { $('copy-answer').textContent = 'Copy answer'; }, 2000);
   } catch { $('copy-answer').textContent = 'Select answer text to copy'; }
 });
+function hasUnsavedEdits() {
+  return Boolean($('note-title').value.trim() || $('note-text').value.trim()
+    || $('groq-key').value.trim() || $('nvidia-key').value.trim()
+    || $('connection-name').value.trim() || $('connection-model').value.trim() || $('connection-key').value.trim()
+    || $('wizard-key').value.trim());
+}
+// Closing always asks first, with Cancel focused, so one stray tap or key press cannot stop the app.
+function requestClose() {
+  if (app.closing || app.closed) return;
+  window.closeMenu?.();
+  $('close-confirm-unsaved').hidden = !hasUnsavedEdits();
+  $('close-confirm').showModal();
+  $('close-confirm-cancel').focus();
+}
 async function closeApp() {
   if (app.closing || app.closed) return;
-  const hasUnsavedNotes = $('note-title').value.trim() || $('note-text').value.trim();
-  const hasUnsavedConnections = $('groq-key').value.trim() || $('nvidia-key').value.trim()
-    || $('connection-name').value.trim() || $('connection-model').value.trim() || $('connection-key').value.trim()
-    || $('wizard-key').value.trim();
-  if ((hasUnsavedNotes || hasUnsavedConnections) && !window.confirm('Close Study Coach? Unsaved notes or connection edits will be lost. Saved data stays on this computer.')) return;
+  $('close-confirm').close();
   app.closing = true;
   $('close-app').disabled = true;
   $('retry-close').hidden = true;
@@ -756,7 +890,10 @@ async function closeApp() {
     app.refreshMotion?.();
   }
 }
-$('close-app').addEventListener('click', closeApp);
+$('close-app').addEventListener('click', requestClose);
+$('close-confirm-cancel').addEventListener('click', () => $('close-confirm').close());
+$('close-confirm-yes').addEventListener('click', closeApp);
+$('remove-samples').addEventListener('click', removeSampleNotes);
 $('retry-close').addEventListener('click', closeApp);
 $('return-to-app').addEventListener('click', () => {
   if (app.closed || app.closing) return;

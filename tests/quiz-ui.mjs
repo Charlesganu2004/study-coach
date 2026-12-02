@@ -284,15 +284,17 @@ try {
   for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['4k', { width: 3840, height: 2160 }]]) {
     await page.setViewportSize(viewport);
     for (const screen of ['study', 'quiz', 'materials', 'settings', 'notes', 'history']) {
-      await page.locator(`.nav-item[data-page="${screen}"]`).click();
+      if (name === 'phone') await page.evaluate(target => navigate(target), screen);
+      else await page.locator(`.nav-item[data-page="${screen}"]`).click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${screen} overflows at ${name}`);
-      const button = page.locator('#close-app');
+      // On a phone the close control lives in the menu, so the menu button is the one that must be reachable.
+      const button = page.locator(name === 'phone' ? '#menu-toggle' : '#close-app');
       const targetWorks = await button.evaluate(node => { const rect = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)); });
       assert.equal(targetWorks, true, `Close control obscured at ${screen}/${name}`);
       if (['study', 'quiz', 'materials', 'settings'].includes(screen)) await capture(`${name}-${screen}.png`);
     }
   }
-  check('390px phone and 3840px desktop layouts: all six screens no overflow, close hit-tested');
+  check('390px phone and 3840px desktop layouts: all six screens no overflow, close (or the phone menu) hit-tested');
   await page.locator('.nav-item[data-page="study"]').click();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.motion), 'reduced');
   assert.equal(await page.locator('.knowledge-cube').evaluate(node => getComputedStyle(node).animationName), 'none');

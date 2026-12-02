@@ -54,7 +54,10 @@
 }
 @media (max-width: 520px) {
   .tutor-heading, .tutor-send-row { align-items: start; flex-direction: column; }
-  .tutor-heading { gap: var(--space-1); margin-bottom: var(--space-4); }
+  .tutor-heading { gap: var(--space-1); margin-bottom: var(--space-3); }
+  .tutor-heading p { display: none; }
+  .tutor-composer textarea { min-height: 4.5rem; }
+  .tutor-composer > label { margin-top: var(--space-3); }
   .tutor-empty { padding: var(--space-4); }
   .tutor-empty svg { flex-basis: 2.4rem; width: 2.4rem; }
 }

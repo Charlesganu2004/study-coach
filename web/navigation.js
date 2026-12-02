@@ -6,6 +6,7 @@
 const studyDisplay = (() => {
   const themes = ['system', 'light', 'dark'];
   const motions = ['full', 'reduced', 'off'];
+  const sizes = ['small', 'default', 'large'];
   const root = document.documentElement;
   const systemReduced = matchMedia('(prefers-reduced-motion: reduce)');
   const systemLight = matchMedia('(prefers-color-scheme: light)');
@@ -14,6 +15,7 @@ const studyDisplay = (() => {
   const forget = key => { try { localStorage.removeItem(key); } catch { /* Nothing to remove. */ } };
   let theme = themes.includes(read('study-coach-theme')) ? read('study-coach-theme') : 'system';
   let motionChoice = motions.includes(read('study-coach-motion')) ? read('study-coach-motion') : null;
+  let size = sizes.includes(read('study-coach-text-size')) ? read('study-coach-text-size') : 'default';
   if (!motionChoice && read('study-coach-reduced-motion') === 'true') {
     motionChoice = 'off';
     write('study-coach-motion', 'off');
@@ -27,8 +29,10 @@ const studyDisplay = (() => {
     if (theme === 'system') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', theme);
     root.setAttribute('data-motion', motion());
+    if (size === 'default') root.removeAttribute('data-text-size');
+    else root.setAttribute('data-text-size', size);
     document.body?.classList.toggle('motion-off', motion() !== 'full');
-    document.dispatchEvent(new CustomEvent('study-display-change', { detail: { theme, resolvedTheme: resolvedTheme(), motionChoice: motionChoice || 'full', motion: motion() } }));
+    document.dispatchEvent(new CustomEvent('study-display-change', { detail: { theme, resolvedTheme: resolvedTheme(), motionChoice: motionChoice || 'full', motion: motion(), size } }));
   }
 
   const display = {
@@ -37,6 +41,13 @@ const studyDisplay = (() => {
     get motionChoice() { return motionChoice || 'full'; },
     get motion() { return motion(); },
     get deviceReduced() { return systemReduced.matches; },
+    get size() { return size; },
+    setSize(value) {
+      if (!sizes.includes(value)) return;
+      size = value;
+      write('study-coach-text-size', value);
+      apply();
+    },
     setTheme(value) {
       if (!themes.includes(value)) return;
       theme = value;
@@ -205,6 +216,7 @@ function startDepthField(display) {
 function wireDisplayControls(display) {
   const theme = document.getElementById('theme-select');
   const motion = document.getElementById('motion-select');
+  const size = document.getElementById('size-select');
   const note = document.getElementById('motion-note');
   // The control always shows the level the page runs at. When the device asks for
   // reduced motion, Full cannot apply, so it is disabled and the page says why.
@@ -212,10 +224,12 @@ function wireDisplayControls(display) {
     theme.value = display.theme;
     motion.querySelector('option[value="full"]').disabled = display.deviceReduced;
     motion.value = display.motion;
+    size.value = display.size;
     note.hidden = !display.deviceReduced;
   };
   theme.addEventListener('change', () => display.setTheme(theme.value));
   motion.addEventListener('change', () => display.setMotion(motion.value));
+  size.addEventListener('change', () => display.setSize(size.value));
   document.addEventListener('study-display-change', show);
   // The older drawing code in app.js switches this class by its own rules; the
   // class has to follow the chosen motion level instead.
@@ -227,36 +241,63 @@ function wireDisplayControls(display) {
   show();
 }
 
-// On phones the page list is one row that scrolls sideways: keep the current page in view.
-function keepActivePageInView() {
-  const nav = document.querySelector('.nav');
-  const reveal = () => {
-    const active = nav.querySelector('.nav-item.active');
-    if (!active || nav.scrollWidth <= nav.clientWidth) return;
-    nav.scrollLeft = Math.max(0, active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2);
+// On phones the tools and the less used pages sit in a menu that opens above the tab bar. Closing
+// the app is in that menu, away from the buttons a thumb uses on the page.
+function wirePhoneMenu() {
+  const toggle = document.getElementById('menu-toggle');
+  const more = document.getElementById('nav-more');
+  const menu = document.getElementById('topbar-menu');
+  let opener = toggle;
+  const setOpen = (open, restoreFocus = true) => {
+    document.body.classList.toggle('menu-open', open);
+    for (const button of [toggle, more]) button.setAttribute('aria-expanded', String(open));
+    if (open) menu.querySelector('a, select, button')?.focus();
+    else if (restoreFocus && opener.offsetParent) opener.focus();
   };
-  new MutationObserver(reveal).observe(nav, { attributes: true, attributeFilter: ['class'], subtree: true });
-  reveal();
+  const isOpen = () => document.body.classList.contains('menu-open');
+  for (const button of [toggle, more]) button.addEventListener('click', () => { opener = button; setOpen(!isOpen()); });
+  menu.addEventListener('click', event => { if (event.target.closest('.menu-page')) setOpen(false, false); });
+  document.addEventListener('click', event => {
+    if (isOpen() && !menu.contains(event.target) && !toggle.contains(event.target) && !more.contains(event.target)) setOpen(false, false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && isOpen() && !document.querySelector('dialog[open]')) { event.preventDefault(); setOpen(false); }
+  });
+  matchMedia('(min-width: 680px)').addEventListener('change', event => { if (event.matches) setOpen(false, false); });
+  window.closeMenu = () => { if (isOpen()) setOpen(false, false); };
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   wireDisplayControls(studyDisplay);
   startDepthField(studyDisplay);
-  keepActivePageInView();
+  wirePhoneMenu();
 
   const dialog = $('workspace-navigator');
   const opener = $('open-navigator');
   const search = $('navigator-search');
   const list = $('navigator-options');
+  // Pages, sections of a page, and controls, each with the everyday words people use for them.
+  const focusControl = id => () => {
+    const toggle = $('menu-toggle');
+    if (toggle.offsetParent !== null && !document.body.classList.contains('menu-open')) toggle.click();
+    $(id).focus();
+  };
   const destinations = [
-    ['study', 'Ask a question about your sources', 'home guide tour start study'],
-    ['tutor', 'Chat about a concept and get quizzed', 'tutor chat ai conversation hints multiple models'],
-    ['notes', 'Import files and manage saved sources', 'upload pdf screenshot slides excel video documents'],
-    ['quiz', 'Take a test or revisit missed questions', 'exam quiz review practice'],
-    ['materials', 'Make flashcards, diagrams and study notes', 'memory acronym song export word pdf'],
-    ['history', 'Reopen answers from earlier sessions', 'recent previous saved answers'],
-    ['settings', 'Choose or connect a model', 'api key provider model settings'],
-  ];
+    { page: 'study', description: 'Ask a question about your notes', terms: 'home guide tour start study help ask question skip' },
+    { page: 'tutor', description: 'Chat about a concept and get quizzed', terms: 'tutor chat ai conversation hints multiple models talk' },
+    { page: 'notes', description: 'Add notes or import a file', terms: 'upload pdf screenshot slides excel video documents paste import add' },
+    { page: 'notes', title: 'Remove notes', description: 'Delete a note, or the sample notes', terms: 'delete remove sample clear erase', target: '#note-list' },
+    { page: 'quiz', description: 'Take a test or revisit missed questions', terms: 'exam quiz review practice test retry missed questions' },
+    { page: 'materials', description: 'Make flashcards, diagrams and study notes', terms: 'cards flashcards memory acronym song study guide' },
+    { page: 'materials', title: 'Export a study set', description: 'Save as Word or PDF, or copy for OneNote', terms: 'export download word pdf onenote print share save copy', target: '#library-heading' },
+    { page: 'history', description: 'Reopen answers from earlier sessions', terms: 'recent previous saved answers past questions' },
+    { page: 'settings', description: 'Choose or connect a model', terms: 'api key provider model settings connect' },
+    { page: 'settings', title: 'Free allowance and limits', description: 'See what is left today and look for free models', terms: 'quota limit limits usage reset allowance meter left free refresh', target: '#refresh-heading' },
+    { page: 'settings', title: 'Add a free model', description: 'Paste a key from a free provider', terms: 'key keys api groq gemini openrouter nvidia connect account', target: '#wizard-heading' },
+    { page: 'settings', title: 'Keys and privacy', description: 'Where your keys are kept and what leaves this computer', terms: 'privacy private keys secret safe data delete remove', target: '#advanced-models', open: true },
+    { title: 'Text size', description: 'Make everything smaller or larger', terms: 'text size font bigger larger smaller zoom read', run: focusControl('size-select') },
+    { title: 'Colour theme and animation', description: 'Light or dark, and how much things move', terms: 'theme dark light colour color motion animation reduce night mode', run: focusControl('theme-select') },
+  ].map(item => ({ title: item.page && !item.title ? labels[item.page] : item.title, ...item }));
   let selected = -1;
 
   function highlight(index) {
@@ -274,17 +315,17 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderResults() {
     const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     list.replaceChildren();
-    for (const [page, description, terms] of destinations) {
-      const text = [labels[page], description, terms].join(' ').toLowerCase();
+    for (const [index, item] of destinations.entries()) {
+      const text = [item.title, item.description, item.terms].join(' ').toLowerCase();
       if (!words.every(word => text.includes(word))) continue;
       const row = document.createElement('li');
-      row.id = 'navigator-option-' + page;
-      row.dataset.destination = page;
+      row.id = 'navigator-option-' + index;
+      row.dataset.destination = String(index);
       row.setAttribute('role', 'option');
-      const icon = document.querySelector('.nav-item[data-page="' + page + '"] svg');
+      const icon = item.page && document.querySelector('.nav-item[data-page="' + item.page + '"] svg');
       if (icon) row.append(icon.cloneNode(true));
       const copy = document.createElement('span');
-      copy.append(element('strong', labels[page]), element('small', description));
+      copy.append(element('strong', item.title), element('small', item.page && item.title !== labels[item.page] ? labels[item.page] + ' · ' + item.description : item.description));
       row.append(copy);
       list.append(row);
     }
@@ -300,10 +341,19 @@ document.addEventListener('DOMContentLoaded', () => {
     search.focus();
   }
 
-  function goTo(row) {
+  async function goTo(row) {
     if (!row) return;
+    const item = destinations[Number(row.dataset.destination)];
     dialog.close();
-    navigate(row.dataset.destination);
+    if (item.run) { item.run(); return; }
+    await navigate(item.page);
+    const target = item.target && document.querySelector(item.target);
+    if (!target) return;
+    if (item.open && target.matches('details')) target.open = true;
+    target.scrollIntoView({ block: 'start', behavior: 'auto' });
+    const heading = target.matches('details') ? target.querySelector('summary') : target;
+    heading.tabIndex = heading.matches('summary') ? 0 : -1;
+    heading.focus({ preventScroll: true });
   }
 
   const appleKeyboard = /Mac|iPhone|iPad/.test(navigator.platform);

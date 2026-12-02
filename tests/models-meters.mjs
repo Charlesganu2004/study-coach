@@ -174,7 +174,7 @@ const overflowing = page => page.evaluate(() => document.documentElement.scrollW
 // A short pause first so a panel that is still arriving is photographed at rest.
 const shot = async (page, name) => { await page.waitForTimeout(800); await page.screenshot({ path: path.join(evidence, name) }); };
 const lastRequest = (world, pathName) => world.requests.filter(request => request.path === pathName).at(-1);
-const goTo = async (page, name) => { await page.locator(`.nav-item[data-page="${name}"]`).click(); await page.locator(`#page-${name}`).waitFor({ state: 'visible' }); };
+const goTo = async (page, name) => { const tab = page.locator(`.nav-item[data-page="${name}"]`); if (await tab.isVisible()) await tab.click(); else await page.evaluate(target => navigate(target), name); await page.locator(`#page-${name}`).waitFor({ state: 'visible' }); };
 const card = (page, name) => page.locator('.model-card').filter({ has: page.getByRole('heading', { name, exact: true }) });
 
 async function modelsPageStates() {
@@ -455,7 +455,7 @@ async function chipsAndTakeover() {
   assert.match(detail, /Groq 120B had used its allowance, so Groq 20B answered\./);
   assert.match(detail, /Groq 120B ran out of allowance\.\s*Groq 120B is asking for a short break\./);
   assert.match(detail, /Groq 20B answered\./);
-  assert.match(detail, /about 620 tokens/i);
+  assert.match(detail, /about 465 words/i);
   assert.equal(await chip.locator('.route-attempts li').count(), 2);
   assert.equal(await page.locator('#answer-meta').innerText(), '0.80 s');
   check('The answer shows "Answered by <name>" and opens the reason and the attempts in words; a takeover banner names both models');
@@ -564,7 +564,7 @@ async function contextMeter() {
   const { page, close } = await openPage(world);
   const meterText = () => page.locator('#home-context').innerText();
   await page.locator('#home-context .context-line').filter({ hasText: 'Your notes fill about 12% of this model’s memory' }).waitFor();
-  assert.match(await meterText(), /An estimate: about 15,000 of 131,072 tokens/);
+  assert.match(await meterText(), /An estimate: about 11,250 of 98,304 words/);
   assert.match(await meterText(), /Checked against Groq 120B\./);
   assert.deepEqual(lastRequest(world, '/api/context').body, { task: 'answer', text: '' });
   const before = world.requests.filter(request => request.path === '/api/context').length;

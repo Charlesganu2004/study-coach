@@ -160,7 +160,7 @@ function renderFuelPanel() {
     const head = element('div', null, 'fuel-model-head');
     head.append(element('strong', modelName(entry.id)), element('span', levelWords[item.dataset.state], 'fuel-model-state'));
     const label = modelProviderLabel(entry.id);
-    item.append(head, meterRow('Requests', entry.requests, label), meterRow('Tokens', entry.tokens, label));
+    item.append(head, meterRow('Requests', entry.requests, label), meterRow('Amount of text', entry.tokens, label));
     if (entry.note) item.append(element('p', entry.note, 'fuel-note'));
     list.append(item);
   }
@@ -321,9 +321,10 @@ function createContextMeter(options) {
       const percent = Number.isFinite(result.percent) ? result.percent : null;
       bar.firstChild.style.width = `${Math.min(100, percent ?? 0)}%`;
       const tokens = Number.isFinite(result.estimated_tokens) ? result.estimated_tokens : 0;
-      const size = Number.isFinite(result.window) ? `about ${formatCount(tokens)} of ${formatCount(result.window)} tokens` : `about ${formatCount(tokens)} tokens`;
+      const words = count => formatCount(Math.round(count * 0.75));
+      const size = Number.isFinite(result.window) ? `about ${words(tokens)} of ${words(result.window)} words` : `about ${words(tokens)} words`;
       const checked = result.model_id ? ` Checked against ${modelName(result.model_id)}.` : '';
-      const estimate = `An estimate: ${size} (a token is a short piece of a word).${checked}`;
+      const estimate = `An estimate: ${size}.${checked}`;
       if (percent === null) { show('idle', 'Study Coach cannot tell how big this model’s memory is, so it cannot check the fit.', estimate); return; }
       const lineText = `Your notes fill about ${percent}% of this model’s memory`;
       if (result.fits === false) show('bad', lineText, estimate, `This would not fit in the model’s memory. ${options.fewer}`);

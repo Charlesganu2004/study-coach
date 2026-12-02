@@ -76,19 +76,25 @@ try {
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    assert.equal(await page.locator('#close-app').isVisible(), false, 'On a phone the close control is not on the page itself.');
+    await page.locator('#menu-toggle').click();
     await expectXInViewport(page);
+    await page.keyboard.press('Escape');
   }
-  checks.push('X remains in view after scrolling at 390px and 320px without overflow.');
+  checks.push('On phones the close control sits in the menu and stays in view at 390px and 320px without overflow.');
   await page.screenshot({ path: path.join(evidence, 'phone-close-control.png') });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('.nav-item[data-page="notes"]').click();
   await page.locator('#note-title').fill('Retained lifecycle notes');
   await page.locator('#note-text').fill('Saved notes must remain after closing and reopening.');
   await page.locator('#save-note').click();
-  await page.locator('#note-count').filter({ hasText: '13' }).waitFor();
+  await page.locator('#note-count').filter({ hasText: '1' }).waitFor();
   await page.locator('#note-title').fill('Unsaved draft');
-  page.once('dialog', dialog => dialog.dismiss());
   await page.locator('#close-app').click();
+  assert.equal(await page.locator('#close-confirm-cancel').evaluate(node => node === document.activeElement), true, 'Cancel has focus in the close question.');
+  await page.getByText('Your notes and progress are saved on this computer.').waitFor();
+  await page.getByText(/You also have text you have not saved yet/).waitFor();
+  await page.locator('#close-confirm-cancel').click();
   assert.equal(await page.locator('#note-title').inputValue(), 'Unsaved draft');
   assert.equal((await fetch(`${first.url}api/state`)).status, 200);
   checks.push('Cancelling close preserves an unsaved note and keeps the service running.');
@@ -96,8 +102,9 @@ try {
   await page.locator('.nav-item[data-page="settings"]').click();
   await page.locator('#advanced-models > summary').click();
   await page.locator('#groq-key').fill('lifecycle-ui-only-fake-credential');
-  page.once('dialog', dialog => dialog.dismiss());
   await page.locator('#close-app').click();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#close-confirm').evaluate(node => node.open), false, 'Escape answers the close question with no.');
   assert.equal(await page.locator('#groq-key').inputValue(), 'lifecycle-ui-only-fake-credential');
   checks.push('Cancelling close also preserves an unsaved key.');
   await page.locator('#save-settings').click();
@@ -106,6 +113,7 @@ try {
 
   await page.route('**/api/shutdown', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Lifecycle fixture: shutdown unavailable.' }) }));
   await page.locator('#close-app').click();
+  await page.locator('#close-confirm-yes').click();
   await page.getByRole('heading', { name: 'Closing could not be confirmed.' }).waitFor();
   assert.equal(await page.locator('#retry-close').isVisible(), true);
   await page.locator('#return-to-app').click();
@@ -130,6 +138,7 @@ try {
   await page.locator('#question').fill('Pending answer retention fixture');
   await page.locator('#ask-button').click();
   await page.locator('#close-app').click();
+  await page.locator('#close-confirm-yes').click();
   await page.getByText(/The current answer will finish/).waitFor();
   finishRetainedAnswer();
   await page.waitForFunction(() => !document.getElementById('ask-button').disabled);
@@ -154,6 +163,7 @@ try {
   await page.locator('#question').fill('Lifecycle presentation fixture');
   await page.locator('#ask-button').click();
   await page.locator('#close-app').click();
+  await page.locator('#close-confirm-yes').click();
   await page.getByText(/The current answer will finish/).waitFor();
   assert.equal(await page.locator('#close-tab').isVisible(), false);
   checks.push('Pending answer fixture shows a waiting message and does not offer premature tab close.');
@@ -175,7 +185,7 @@ try {
   restoredPage.on('pageerror', error => failures.push(error.message));
   await restoredPage.goto(reopened.url);
   await restoredPage.getByText(/^\d+ models? ready$/).waitFor();
-  assert.equal(await restoredPage.locator('#note-count').innerText(), '13');
+  assert.equal(await restoredPage.locator('#note-count').innerText(), '1');
   const restored = await (await fetch(`${reopened.url}api/state`)).json();
   assert.equal(restored.selected_profile, 'groq-120b');
   assert.equal(restored.keys.groq, true);
@@ -186,6 +196,7 @@ try {
   checks.push('Second launch reuses the data folder without a lock error and retains notes, history, profile and fake key.');
   await restoredPage.screenshot({ path: path.join(evidence, 'reopened-workspace.png') });
   await restoredPage.locator('#close-app').click();
+  await restoredPage.locator('#close-confirm-yes').click();
   await restoredPage.getByRole('heading', { name: 'Study Coach is closed.' }).waitFor();
   await expectStopped(reopened.child);
   assert.deepEqual(failures, []);

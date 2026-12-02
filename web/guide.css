@@ -136,7 +136,7 @@
 .home-guide .guide-back { min-width: 2.75rem; padding: var(--space-2); background: var(--surface-deep); border-color: var(--line-strong); }
 .home-guide .guide-back:hover { border-color: var(--accent); }
 .home-guide button:disabled { opacity: 0.45; cursor: default; }
-.home-guide #guide-preference {
+.home-guide #guide-preference, .home-guide #guide-skip {
   min-height: 2.75rem;
   margin-inline-start: clamp(0.75rem, 2.6cqi, 2.1rem);
   padding: var(--space-2) 0;
@@ -147,7 +147,7 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.home-guide #guide-preference:hover { color: var(--ink); }
+.home-guide #guide-preference:hover, .home-guide #guide-skip:hover { color: var(--ink); }
 #guide-error { margin: 0; padding-inline: clamp(0.9rem, 2.6cqi, 2.1rem); color: var(--error); }
 #guide-error:not(:empty) { padding-bottom: var(--space-3); }
 .guide-copy h2 { scroll-margin-top: 7rem; }

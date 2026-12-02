@@ -60,17 +60,31 @@ try {
   console.log('Loaded source selection fixture');
   await page.locator('#quiz-use-all-sources').waitFor({ state: 'attached' });
   assert.equal(await page.locator('#quiz-use-all-sources').isChecked(), true);
+  assert.equal(await page.locator('#quiz-source-count').innerText(), 'Using 2 of 2 notes');
   await page.locator('.nav-item[data-page="quiz"]').click();
   console.log('Opened quiz setup');
   await page.locator('#quiz-topic').fill('Integration tests');
   await page.locator('#quiz-count').fill('1');
+  // Unticking "Use all saved notes" leaves nothing ticked and asks the learner to pick.
   await page.locator('#quiz-use-all-sources').uncheck();
-  await page.locator('#quiz-source-picker button').getByText('Clear', { exact: true }).click();
+  assert.deepEqual(await page.locator('#quiz-source-options input').evaluateAll(boxes => boxes.map(box => box.checked)), [false, false]);
+  assert.match(await page.locator('#quiz-source-count').innerText(), /^Using 0 of 2 notes\. Pick the notes you want to use\.$/);
   await page.locator('#start-quiz').click();
-  await page.getByText('Choose at least one source, or turn on Use all saved sources.', { exact: true }).waitFor();
+  await page.getByText('Pick at least one note to use.', { exact: true }).waitFor();
   assert.equal(requests.filter(item => item.route === '/api/quiz').length, 0);
+  // A ticked box is always counted, and the "all" box follows the boxes.
+  await page.locator('#quiz-source-options input[value="S1"]').check();
+  assert.equal(await page.locator('#quiz-source-count').innerText(), 'Using 1 of 2 notes');
+  assert.equal(await page.locator('#quiz-use-all-sources').isChecked(), false);
+  await page.locator('#quiz-source-options input[value="S2"]').check();
+  assert.equal(await page.locator('#quiz-use-all-sources').isChecked(), true);
+  assert.equal(await page.locator('#quiz-source-count').innerText(), 'Using 2 of 2 notes');
+  await page.locator('#quiz-source-picker button').getByText('Clear', { exact: true }).click();
+  assert.equal(await page.locator('#quiz-source-count').innerText(), 'Using 0 of 2 notes. Pick the notes you want to use.');
   await page.locator('#quiz-source-picker button').getByText('Select all', { exact: true }).click();
+  assert.equal(await page.locator('#quiz-use-all-sources').isChecked(), true);
   await page.locator('#quiz-source-options input[value="S1"]').uncheck();
+  assert.equal(await page.locator('#quiz-source-count').innerText(), 'Using 1 of 2 notes');
   await page.screenshot({ path: path.join(evidence, 'desktop-source-picker.png') });
   await page.locator('#start-quiz').click();
   await page.locator('#quiz-question').waitFor({ state: 'visible' });
@@ -80,12 +94,11 @@ try {
   await page.locator('#material-topic').fill('Unit tests');
   await page.locator('#generate-material').click();
   await page.locator('#material-document').waitFor({ state: 'visible' });
-  assert.equal(Object.hasOwn(requests.find(item => item.route === '/api/materials').body, 'source_ids'), false);
+  assert.deepEqual(requests.find(item => item.route === '/api/materials').body.source_ids, ['S1', 'S2']);
   await page.locator('#material-use-all-sources').uncheck();
-  await page.locator('#material-source-picker button').getByText('Clear', { exact: true }).click();
   const previous = requests.filter(item => item.route === '/api/materials').length;
   await page.locator('#generate-material').click();
-  await page.locator('#material-message').getByText('Choose at least one source, or turn on Use all saved sources.', { exact: true }).waitFor();
+  await page.locator('#material-message').getByText('Pick at least one note to use.', { exact: true }).waitFor();
   assert.equal(requests.filter(item => item.route === '/api/materials').length, previous);
   await page.locator('#material-source-picker button').getByText('Select all', { exact: true }).click();
   await page.locator('#material-source-options input[value="S2"]').uncheck();
@@ -97,8 +110,8 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: path.join(evidence, 'phone-source-picker.png') });
   assert.deepEqual(errors, []);
-  await writeFile(path.join(evidence, 'verification.json'), JSON.stringify({ fixture: true, quiz_source_ids: ['S2'], material_source_ids: ['S1'], default_all: true, empty_selection_rejected: true, phone_overflow: false, page_errors: errors }, null, 2));
-  console.log('PASS: quiz/material source pickers; default all; empty selection blocked; exact IDs sent; phone layout');
+  await writeFile(path.join(evidence, 'verification.json'), JSON.stringify({ fixture: true, quiz_source_ids: ['S2'], material_source_ids: ['S1'], default_all: true, empty_after_untick: true, empty_selection_rejected: true, phone_overflow: false, page_errors: errors }, null, 2));
+  console.log('PASS: quiz/material note pickers; default all; unticking all leaves none; counts in words; exact IDs sent; phone layout');
 } finally {
   await context.close();
   await browser.close();

@@ -23,7 +23,7 @@ function modelName(id) { return modelBook.list.find(model => model.id === id)?.n
 function modelProviderLabel(id) { return modelBook.list.find(model => model.id === id)?.provider_label || ''; }
 function routeName(route) {
   const known = modelBook.list.find(model => model.id === route.model_id);
-  return known?.name || [route.provider_label, route.model].filter(Boolean).join(' ') || 'a study model';
+  return known?.name || [plainService(route.provider_label), route.model].filter(Boolean).join(' ') || 'a study model';
 }
 function usableModels() { return modelBook.list.filter(model => model.enabled && model.state === 'ready'); }
 
@@ -52,7 +52,7 @@ function updateSetupNotice() { $('setup-notice').hidden = !(modelBook.loaded && 
 
 function applyModelsBody(body) {
   if (!body || !Array.isArray(body.models)) throw new Error('The list of models could not be read. Refresh the page and try again.');
-  modelBook.list = body.models;
+  modelBook.list = body.models.map(model => ({ ...model, provider_label: plainService(model.provider_label) }));
   if (typeof body.preference === 'string') modelBook.preference = body.preference;
   modelBook.lastRefresh = Number.isFinite(body.last_refresh) ? body.last_refresh : null;
   if (Array.isArray(body.providers)) modelBook.providers = body.providers;
@@ -61,13 +61,14 @@ function applyModelsBody(body) {
   updateModelStatus();
   updateSetupNotice();
   renderModelsPage();
+  window.updateGuide?.();
 }
 
 async function loadModels() {
   if (modelBook.loading) { modelBook.queued = true; return; }
   modelBook.loading = true;
   try { applyModelsBody(await api('/api/models')); }
-  catch (error) { modelBook.error = error.message; updateModelStatus(); renderModelsPage(); }
+  catch (error) { modelBook.error = error.message; updateModelStatus(); renderModelsPage(); window.updateGuide?.(); }
   finally {
     modelBook.loading = false;
     if (modelBook.queued) { modelBook.queued = false; loadModels(); }
@@ -82,6 +83,8 @@ async function refreshFreeModels() {
 }
 
 window.afterStateRendered = () => { loadModels(); startUsage(); };
+window.hasReadyModel = () => usableModels().length > 0;
+window.modelsKnown = () => modelBook.loaded || Boolean(modelBook.error);
 window.openModelsPage = () => { renderModelsPage(true); loadModels(); refreshUsage(); };
 window.renderModelMeters = () => renderModelCards();
 
@@ -106,7 +109,7 @@ function routeChip(route) {
     body.append(list);
   }
   const used = (Number(route.usage?.input_tokens) || 0) + (Number(route.usage?.output_tokens) || 0);
-  if (used > 0) body.append(element('p', `This used about ${formatCount(used)} tokens of the model’s allowance.`, 'route-label'));
+  if (used > 0) body.append(element('p', `This used about ${formatCount(Math.round(used * 0.75))} words of the model’s allowance.`, 'route-label'));
   details.append(summary, body);
   return details;
 }
@@ -235,12 +238,12 @@ function modelCard(model, index) {
   fill.style.width = `${Math.round((model.quality?.score ?? 0) * 100)}%`;
   bar.append(fill);
   quality.append(element('span', qualityWords(model.quality)), bar);
-  facts.append(quality, element('p', Number.isFinite(model.context_window) ? `Memory size: ${formatCount(model.context_window)} tokens` : 'Memory size: not known', 'model-memory'));
+  facts.append(quality, element('p', Number.isFinite(model.context_window) ? `Memory size: about ${formatCount(Math.round(model.context_window * 0.75))} words` : 'Memory size: not known', 'model-memory'));
   card.append(facts);
 
   const usage = usageFor(model.id);
   const meterBox = element('div', null, 'model-meters');
-  if (usage) meterBox.append(meterRow('Requests', usage.requests, model.provider_label), meterRow('Tokens', usage.tokens, model.provider_label));
+  if (usage) meterBox.append(meterRow('Requests', usage.requests, model.provider_label), meterRow('Amount of text', usage.tokens, model.provider_label));
   else meterBox.append(element('p', 'Usage numbers are not available right now.', 'muted'));
   card.append(meterBox);
 
@@ -409,7 +412,7 @@ function renderWizardProviders() {
     radio.checked = wizard.provider?.id === provider.id;
     radio.addEventListener('change', () => chooseProvider(provider));
     label.append(radio, element('strong', provider.label));
-    card.append(label, element('p', provider.free_allowance, 'provider-free'), element('p', cardNeed(provider), 'provider-card-need'));
+    card.append(label, element('p', plainWords(provider.free_allowance), 'provider-free'), element('p', cardNeed(provider), 'provider-card-need'));
     if (provider.data_note) card.append(element('p', `What happens to your text: ${provider.data_note}`, 'provider-note'));
     const href = safeLink(provider.key_page);
     if (href) {

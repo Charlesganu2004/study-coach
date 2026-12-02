@@ -236,13 +236,35 @@ input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; m
 .face-bottom { transform: rotateX(-90deg) translateZ(5.5cqh); }
 
 /* ---------- Home: question, answer and sources ---------- */
-.study-grid {
-  display: grid; grid-template-columns: minmax(0, 1fr) clamp(18rem, 24vw, 28rem); gap: var(--gap); align-items: start;
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas: "ask rail" "ans rail";
+/* The question box comes first at every width. The tour, the answer and the artwork follow it. */
+#page-study {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(18rem, 24vw, 28rem); column-gap: var(--gap); align-items: start;
+  grid-template-rows: auto auto auto auto auto minmax(0, 1fr);
+  grid-template-areas: "ask rail" "notice rail" "gbar rail" "guide rail" "ans rail" "hero rail";
 }
-.question-column { grid-area: ask; min-width: 0; }
-.answer-column { grid-area: ans; min-width: 0; }
+#page-study > .question-column { grid-area: ask; min-width: 0; }
+#page-study > #setup-notice { grid-area: notice; }
+#page-study > .guide-bar { grid-area: gbar; }
+#page-study > .home-guide { grid-area: guide; }
+#page-study > .answer-column { grid-area: ans; min-width: 0; }
+#page-study > .study-heading { grid-area: hero; margin: var(--gap) 0 0; }
+#page-study > .guide-sr-only { grid-area: notice; }
+main [id] { scroll-margin-top: calc(var(--topbar-height) + var(--space-3)); }
+#answer-card, #answer-error, #answer-loading { scroll-margin-top: calc(var(--topbar-height) + var(--space-3)); }
+.guide-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin: 0 0 var(--gap); }
+.guide-bar .guide-launch { margin-top: 0; }
+.empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-top: var(--space-3); }
+.sample-tag { padding: 0.1rem var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-1); color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
+.source-count { margin: var(--space-2) 0; color: var(--muted); font-size: var(--fs-sm); }
+.close-confirm { max-width: min(26rem, calc(100vw - 2 * var(--space-4))); padding: var(--space-5); border: 1px solid var(--line-strong); border-radius: var(--radius-3); background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.close-confirm::backdrop { background: #0009; }
+.close-confirm h2 { margin: 0 0 var(--space-3); font-size: var(--fs-lg); }
+.close-confirm p { margin: 0 0 var(--space-3); color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
+.close-confirm .close-confirm-unsaved { color: var(--error); }
+.close-confirm-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-4); }
+.topbar-brand, .menu-toggle, .nav-more, .close-label { display: none; }
+.topbar-menu { display: contents; }
+.menu-pages { display: none; }
 .context-panel { grid-area: rail; align-self: start; position: sticky; top: calc(var(--topbar-height) + var(--space-4)); max-height: calc(100dvh - var(--topbar-height) - var(--space-6)); overflow: auto; padding: var(--space-4) var(--space-5); background: var(--surface-raised); }
 .question-card:focus-within { border-color: var(--accent); }
 .question-card label { color: var(--ink); font-size: var(--fs-sm); }
@@ -396,6 +418,11 @@ input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; m
 .summary-result > span { color: var(--incorrect); font-size: var(--fs-sm); }
 .summary-result.correct > span { color: var(--correct); }
 .summary-result p { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.summary-detail { display: grid; gap: var(--space-2); min-width: 0; }
+.summary-detail .summary-question { font-weight: 600; }
+.summary-detail .summary-yours { color: var(--muted); }
+.summary-detail .summary-right { color: var(--ink); white-space: pre-wrap; }
+.summary-detail .citation { margin: var(--space-1) 0 0; }
 .exam-mode #depth-field { opacity: 0.14; }
 .exam-mode .ambient { opacity: 0.04; }
 .exam-mode .quiz-heading { display: none; }
@@ -424,7 +451,8 @@ input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; m
 .source-picker .source-choice input { flex: none; margin: 0; }
 .source-picker .source-choice span { overflow-wrap: anywhere; }
 .source-options { margin-top: var(--space-3); }
-.source-picker-actions { display: flex; gap: var(--space-5); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.source-picker-actions .text-button { min-width: 2.75rem; padding-inline: var(--space-2); }
+.source-picker-actions { display: flex; gap: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .source-options-list { max-height: 15rem; padding-right: var(--space-2); overflow: auto; }
 .source-picker .field-hint { margin: var(--space-3) 0 0; }
 .source-toggle { cursor: pointer; }
@@ -556,6 +584,11 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
 @keyframes exam-float { 50% { transform: rotateY(-10deg) rotateZ(3deg) translateY(-10px); } }
 @keyframes navigator-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
+/* The tools in the top bar lose their small captions on laptop widths so they stay on one row. */
+@media (min-width: 680px) and (max-width: 1799px) {
+  .topbar-tools .pref-label { display: none; }
+}
+
 /* ---------- Medium screens: sidebar becomes a header ---------- */
 @media (max-width: 999px) {
   .app-shell { display: block; }
@@ -565,8 +598,8 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
   .nav-item.active::before, .sidebar-bottom, .count { display: none; }
   .study-heading { grid-template-columns: minmax(0, 1fr); }
   .study-heading h1 { max-width: 14ch; }
-  .study-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "ask" "ans" "rail"; }
-  .context-panel { position: static; max-height: none; overflow: visible; }
+  #page-study { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "ask" "notice" "gbar" "guide" "ans" "hero" "rail"; }
+  .context-panel { position: static; max-height: none; overflow: visible; margin-top: var(--gap); }
   .context-panel #context-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); column-gap: var(--space-5); }
   .notes-grid, .settings-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
   .connection-row { grid-template-columns: 2.7rem minmax(0, 1fr); gap: var(--space-2) var(--space-4); }
@@ -584,20 +617,40 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
 
 /* ---------- Phones ---------- */
 @media (max-width: 679px) {
-  /* One row of navigation that scrolls sideways, and one row of tools. */
-  .sidebar { flex-wrap: nowrap; gap: var(--space-3); padding: var(--space-1) var(--gutter); }
-  .brand { flex: none; }
-  .brand > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .brand { min-width: 2.75rem; min-height: 2.75rem; }
-  .brand-mark { width: 2.75rem; height: 2.75rem; font-size: 1.3rem; }
-  .nav { position: relative; flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
-  .nav-item { flex: none; padding: var(--space-2) var(--space-3); font-size: var(--fs-sm); white-space: nowrap; }
-  .nav-item .nav-glyph { display: none; }
-  .topbar { flex-wrap: nowrap; min-height: 0; padding-block: var(--space-1); }
-  .workspace-breadcrumb { display: none; }
-  .topbar-tools { flex-wrap: nowrap; gap: var(--space-2); margin-left: auto; }
-  .connection, .pref-label { display: none; }
-  .pref select { padding-inline: var(--space-2); }
+  /* One compact bar on top (logo, page title, Find, menu) and one bar of tabs at the bottom. */
+  .sidebar { position: fixed; inset: auto 0 0 0; z-index: 30; display: block; height: auto; padding: 0 var(--space-2) env(safe-area-inset-bottom); border: 0; border-top: 1px solid var(--line-strong); overflow: visible; }
+  .sidebar .brand { display: none; }
+  .nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); flex: none; gap: 0; margin: 0; overflow: visible; }
+  .nav-item { flex-direction: column; justify-content: center; gap: 2px; min-width: 0; min-height: 3.5rem; padding: var(--space-1); font: inherit; font-size: var(--fs-xs); line-height: 1.15; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+  .nav-item .nav-glyph { display: block; width: 1.4rem; height: 1.4rem; }
+  .nav-item.active::before { display: none; }
+  .nav-secondary { display: none; }
+  .nav-more { display: flex; cursor: pointer; }
+  .topbar { flex-wrap: nowrap; gap: var(--space-2); min-height: 3.5rem; padding-block: var(--space-1); backdrop-filter: none; }
+  .topbar-brand { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: var(--target); min-height: var(--target); }
+  .topbar-brand .brand-mark { width: 2.5rem; height: 2.5rem; font-size: 1.2rem; }
+  .workspace-breadcrumb { display: inline-flex; flex: 1 1 0; min-width: 0; color: var(--ink); font-size: var(--fs-base); font-weight: 600; }
+  .workspace-breadcrumb svg { display: none; }
+  .workspace-breadcrumb > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-tools { flex: none; flex-wrap: nowrap; gap: var(--space-2); margin-left: auto; }
+  #open-navigator, .menu-toggle { min-width: var(--target); min-height: var(--target); }
+  .menu-toggle { display: inline-flex; align-items: center; justify-content: center; padding: var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-2); background: var(--surface-deep); color: var(--ink); }
+  .menu-toggle svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  /* The menu is a sheet above the tab bar. Closing the app lives here, away from the page's own buttons. */
+  .topbar-menu { position: fixed; inset: auto 0 calc(3.5rem + env(safe-area-inset-bottom)) 0; z-index: 35; display: none; flex-direction: column; align-items: stretch; gap: var(--space-3); max-height: 70dvh; padding: var(--space-4) var(--gutter); overflow: auto; border-top: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--shadow); }
+  body.menu-open .topbar-menu { display: flex; }
+  .menu-pages { display: grid; gap: var(--space-1); }
+  .menu-page { display: flex; align-items: center; min-height: var(--target); padding: var(--space-2) var(--space-3); border-radius: var(--radius-2); color: var(--ink); text-decoration: none; font-size: var(--fs-base); }
+  .menu-page:hover, .menu-page[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+  .pref { justify-content: space-between; font-size: var(--fs-sm); }
+  .pref-label { display: inline; }
+  .pref select { width: 60%; padding-inline: var(--space-3); }
+  .connection { display: flex; padding-block: var(--space-2); font-size: var(--fs-sm); }
+  .close-app { width: 100%; height: auto; min-height: var(--target); gap: var(--space-2); font-size: var(--fs-base); color: var(--error); }
+  .close-app > span[aria-hidden] { display: none; }
+  .close-label { display: inline; }
+  main { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
+  .fuel-panel { bottom: auto; }
   .page { padding-top: var(--space-4); }
   .study-heading { padding: var(--space-3) var(--space-4); gap: var(--space-2); }
   .hero-copy { padding: 0; }
@@ -608,13 +661,6 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
   .question-card textarea { height: 5rem; min-height: 0; }
   .study-heading h1 { margin-bottom: var(--space-3); }
   .study-orbit { --art-h: 5.25rem; }
-  #page-study { display: flex; flex-direction: column; }
-  #page-study .study-grid { display: contents; }
-  #page-study > #setup-notice { order: 1; }
-  .question-column { order: 2; }
-  #page-study > .home-guide { order: 3; margin-top: var(--gap); }
-  .answer-column { order: 4; }
-  .context-panel { order: 5; }
   .question-footer .button { width: 100%; }
   .notice { align-items: stretch; flex-direction: column; }
   .notice .button { align-self: flex-start; }
@@ -645,19 +691,7 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
 
 /* ---------- Wide screens: more panes, same type ---------- */
 @media (min-width: 2200px) {
-  #page-study {
-    display: grid; grid-template-columns: minmax(0, 1fr) clamp(26rem, 22vw, 40rem); column-gap: var(--gap); align-items: start;
-    grid-template-rows: auto auto auto minmax(0, 1fr);
-    grid-template-areas: "hero rail" "notice rail" "ask rail" "ans rail";
-  }
-  #page-study:has(.home-guide:not([hidden])) { grid-template-areas: "hero guide" "notice notice" "ask rail" "ans rail"; }
-  #page-study > .study-heading { grid-area: hero; margin-bottom: var(--gap); }
-  #page-study > .home-guide { grid-area: guide; margin-bottom: var(--gap); }
-  #page-study > #setup-notice { grid-area: notice; }
-  #page-study > .guide-sr-only, #page-study > #guide-announcement { grid-area: notice; }
-  #page-study .study-grid { display: contents; }
-  .question-column { grid-area: ask; }
-  .answer-column { grid-area: ans; margin-top: var(--gap); }
+  #page-study { grid-template-columns: minmax(0, 1fr) clamp(26rem, 22vw, 40rem); }
   .question-column .suggestions { margin-bottom: 0; }
   .notes-grid { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); }
   .quiz-page { display: grid; grid-template-columns: minmax(0, 68rem) minmax(0, 1fr); grid-template-rows: auto auto auto auto auto auto auto minmax(0, 1fr); column-gap: var(--gap); align-items: start; min-height: calc(100dvh - var(--topbar-height)); }
@@ -669,9 +703,8 @@ html:not([data-motion="full"]) #depth-field { opacity: calc(var(--canvas-opacity
   .material-section:has(.flashcard) > h3 { grid-column: 1 / -1; }
 }
 @media (min-width: 3000px) {
-  #page-study { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) clamp(26rem, 20vw, 42rem); grid-template-rows: auto auto minmax(0, 1fr); grid-template-areas: "hero hero rail" "notice notice rail" "ask ans rail"; }
-  #page-study:has(.home-guide:not([hidden])) { grid-template-areas: "hero hero guide" "notice notice notice" "ask ans rail"; }
-  .answer-column { margin-top: 0; }
+  #page-study { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) clamp(26rem, 20vw, 42rem); grid-template-rows: auto auto auto auto minmax(0, 1fr); grid-template-areas: "ask ans rail" "notice notice rail" "gbar gbar rail" "guide guide rail" "hero hero rail"; }
+  #page-study > .answer-column { margin-top: 0; }
   .study-orbit { --art-h: clamp(24rem, 14rem + 8vw, 36rem); }
   .quiz-page { grid-template-columns: minmax(0, 56rem) minmax(0, 1fr) minmax(24rem, 40rem); }
   .quiz-page > .quiz-setup, .quiz-page > .quiz-exam, .quiz-page > .quiz-summary { grid-column: 1 / span 2; max-width: none; }

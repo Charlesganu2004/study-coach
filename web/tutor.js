@@ -60,14 +60,14 @@
       input.checked = draftGroup.includes(id);
       const info = element('span', null, 'tutor-model-info');
       info.append(element('strong', nameOf(profile)), element('small', providerLabel(profile) + ' · ' + profile.model));
-      row.append(input, info, element('span', hasKey(profile) ? 'Ready' : 'Key needed', 'tutor-readiness'));
+      row.append(input, info, element('span', hasKey(profile) ? 'Ready' : 'Needs a key', 'tutor-readiness'));
       options.append(row);
     }
     for (const id of savedGroup) {
       const profile = profileFor(id);
       if (!profile) continue;
       const item = element('li');
-      item.append(element('strong', nameOf(profile)), element('small', hasKey(profile) ? 'Ready' : 'Key needed'));
+      item.append(element('strong', nameOf(profile)), element('small', hasKey(profile) ? 'Ready' : 'Needs a key'));
       recipients.append(item);
     }
     if (!savedGroup.length) recipients.append(element('li', 'Choose models in Models.'));

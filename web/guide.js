@@ -4,7 +4,7 @@
       title: 'Connect your study model',
       instructions: 'Choose a hosted model and add its key, or connect a local model. The selected connection will answer questions and create practice material from your sources.',
       scene: 'connect', alt: 'A model connection linked to the study workspace.',
-      action: 'Open Connections', page: 'settings',
+      action: 'Open Models', page: 'settings',
     },
     {
       title: 'Bring in your course material',
@@ -34,6 +34,14 @@
   let stepIndex = 0;
   let savedVisible;
   let saving = false;
+  // Until the learner opens, closes or steps through the tour themselves, it follows the app:
+  // open on the step that is next while something is still missing, folded away once a model is
+  // ready and at least one note exists.
+  let touched = false;
+  let stepChosen = false;
+  const skipButton = get('guide-skip');
+  const ready = () => Boolean(window.hasReadyModel?.()) && Boolean(app.state?.sources.length);
+  const rightStep = () => (!window.hasReadyModel?.() ? 0 : !app.state?.sources.length ? 1 : 2);
 
   function renderControls() {
     launcher.disabled = saving;
@@ -41,6 +49,7 @@
     get('guide-next').disabled = saving;
     get('guide-next-label').textContent = stepIndex === steps.length - 1 ? 'Finish tour' : 'Next step';
     preferenceButton.disabled = saving;
+    skipButton.disabled = saving;
     preferenceButton.textContent = savedVisible ? 'Hide guide on startup' : 'Show guide on startup';
   }
 
@@ -76,7 +85,7 @@
     panel.hidden = !open;
     launcher.setAttribute('aria-expanded', String(open));
     get('guide-launch-label').textContent = open ? 'Collapse workspace guide' : 'Workspace guide';
-    if (open) showStep(stepIndex, false);
+    if (open) showStep(stepChosen ? stepIndex : rightStep(), false);
     if (focus && !get('page-study').hidden) {
       (open ? get('guide-step-title') : launcher).focus();
     }
@@ -98,6 +107,7 @@
       }
       if (!visible) {
         stepIndex = 0;
+        touched = true;
         setExpanded(false);
       }
       get('guide-announcement').textContent = visible
@@ -112,30 +122,39 @@
     }
   }
 
+  function followApp() {
+    if (savedVisible === undefined || !window.modelsKnown?.()) return;
+    if (!touched) setExpanded(savedVisible && !ready());
+    if (!panel.hidden && !stepChosen) showStep(rightStep(), false);
+  }
   window.renderHomeGuide = visible => {
     if (saving || savedVisible === visible) return;
     savedVisible = visible;
     launcher.hidden = false;
-    setExpanded(visible);
     renderControls();
+    followApp();
   };
-  launcher.addEventListener('click', () => setExpanded(panel.hidden, true));
+  window.updateGuide = followApp;
+  launcher.addEventListener('click', () => { touched = true; setExpanded(panel.hidden, true); });
+  skipButton.addEventListener('click', () => saveVisibility(false));
   preferenceButton.addEventListener('click', () => saveVisibility(!savedVisible));
   get('guide-step-title').tabIndex = -1;
-  get('guide-back').addEventListener('click', () => showStep(stepIndex - 1));
+  get('guide-back').addEventListener('click', () => { touched = stepChosen = true; showStep(stepIndex - 1); });
   get('guide-next').addEventListener('click', () => {
+    touched = stepChosen = true;
     if (stepIndex === steps.length - 1) saveVisibility(false);
     else showStep(stepIndex + 1);
   });
   get('guide-destination').addEventListener('click', () => navigate(steps[stepIndex].page));
   chapters.forEach((button, index) => {
-    button.addEventListener('click', () => showStep(index));
+    button.addEventListener('click', () => { touched = stepChosen = true; showStep(index); });
     button.addEventListener('keydown', event => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || saving) return;
       const target = {ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(steps.length - 1, index + 1), Home: 0, End: steps.length - 1}[event.key];
       if (target === undefined) return;
       event.preventDefault();
       chapters[target].focus();
+      touched = stepChosen = true;
       showStep(target);
     });
   });
