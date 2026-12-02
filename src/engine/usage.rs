@@ -74,6 +74,13 @@ pub struct ModelMeter {
     pub state: MeterState,
     /// Share left (0 to 1) of the tightest allowance with a known limit.
     pub fraction: Option<f64>,
+    /// Share left (0 to 1) of the tightest known allowance that covers the whole day. A
+    /// per-minute window never counts here: it refills in a minute and says nothing about
+    /// what is left today.
+    pub day_fraction: Option<f64>,
+    /// Share left (0 to 1) of the tightest known per-minute allowance, and when it refills.
+    pub minute_fraction: Option<f64>,
+    pub minute_resets_at: Option<u64>,
     /// When the model can be used again, set only while the state is Empty and a time is known.
     pub available_at: Option<u64>,
     pub note: Option<String>,
@@ -225,6 +232,15 @@ fn compare_candidates(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
             (None, None) => std::cmp::Ordering::Equal,
         }
     })
+}
+
+/// A short wait in words: seconds under a minute, otherwise as `format_wait`.
+fn format_short_wait(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{} s", seconds.max(1))
+    } else {
+        format_wait(seconds)
+    }
 }
 
 /// A length of time for a learner: "a moment", "7 min", "2 h 10 min", "1 d 3 h".
@@ -619,10 +635,23 @@ impl UsageLedger {
                     .map(|fraction| (fraction, *resource, candidate))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
+        let fraction_in = |window: Window| {
+            binding
+                .iter()
+                .filter(|(_, candidate)| candidate.allowance.window == window)
+                .filter_map(|(_, candidate)| {
+                    allowance_fraction(&candidate.allowance)
+                        .map(|fraction| (fraction, candidate.allowance.resets_at))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let mut day_fraction = fraction_in(Window::Day).map(|(fraction, _)| fraction);
+        let minute = fraction_in(Window::Minute);
         let mut fraction = tightest.map(|(fraction, _, _)| fraction);
         if blocked.is_some() {
             state = MeterState::Empty;
             fraction = Some(0.0);
+            day_fraction = Some(0.0);
         }
         let available_at = if state == MeterState::Empty {
             let resets = binding
@@ -641,6 +670,9 @@ impl UsageLedger {
             tokens,
             state,
             fraction,
+            day_fraction,
+            minute_fraction: minute.map(|(fraction, _)| fraction),
+            minute_resets_at: minute.and_then(|(_, resets_at)| resets_at),
             available_at,
             note,
         }
@@ -718,7 +750,7 @@ impl UsageLedger {
         }
         let known: Vec<f64> = usable
             .iter()
-            .filter_map(|(_, meter)| meter.fraction)
+            .filter_map(|(_, meter)| meter.day_fraction)
             .collect();
         let mean = (!known.is_empty()).then(|| known.iter().sum::<f64>() / known.len() as f64);
         let state = mean.map_or(MeterState::Unknown, state_for_fraction);
@@ -727,7 +759,7 @@ impl UsageLedger {
             .iter()
             .filter(|(_, meter)| meter.state == MeterState::Empty)
             .collect();
-        let headline = if !exhausted.is_empty() {
+        let mut headline = if !exhausted.is_empty() {
             Self::exhausted_headline(&exhausted, usable.len() - exhausted.len(), now)
         } else if state == MeterState::Unknown {
             let requests: u64 = usable.iter().map(|(_, meter)| meter.requests.used).sum();
@@ -763,6 +795,12 @@ impl UsageLedger {
             }
             text
         };
+        if exhausted.is_empty() {
+            if let Some(sentence) = Self::minute_sentence(&usable, now) {
+                headline.push(' ');
+                headline.push_str(&sentence);
+            }
+        }
         Overall {
             state,
             headline,
@@ -773,6 +811,38 @@ impl UsageLedger {
                 .iter()
                 .filter_map(|(_, meter)| meter.available_at)
                 .min(),
+        }
+    }
+
+    /// One sentence about models whose per-minute allowance is nearly gone, apart from the
+    /// day's allowance: they refill within a minute, so they never lower "today".
+    fn minute_sentence(usable: &[(&ModelEntry, ModelMeter)], now: u64) -> Option<String> {
+        let near: Vec<(&str, Option<u64>)> = usable
+            .iter()
+            .filter(|(_, meter)| {
+                meter
+                    .minute_fraction
+                    .is_some_and(|fraction| state_for_fraction(fraction) != MeterState::Ok)
+            })
+            .map(|(entry, meter)| (entry.name.as_str(), meter.minute_resets_at))
+            .collect();
+        let soonest = near
+            .iter()
+            .filter_map(|(_, resets_at)| *resets_at)
+            .filter(|at| *at > now)
+            .min()
+            .map(|at| format_short_wait(at - now));
+        let ready = soonest.map_or_else(
+            || "Study Coach spaces out the requests.".to_string(),
+            |wait| format!("It will be ready again in {wait}."),
+        );
+        match near.as_slice() {
+            [] => None,
+            [(name, _)] => Some(format!("{name} is near its per-minute limit. {ready}")),
+            many => Some(format!(
+                "{} are near their per-minute limit. {ready}",
+                plural(many.len(), "model", "models")
+            )),
         }
     }
 
@@ -1637,6 +1707,57 @@ mod tests {
         assert_eq!(
             overall.headline,
             "The free allowance for your 3 models is not published, so Study Coach only counts what you use: 2 requests today."
+        );
+    }
+
+    #[test]
+    fn a_per_minute_window_never_lowers_todays_allowance() {
+        // Groq's own numbers: 999 of 1000 requests left today, 7200 of 8000 tokens left this minute.
+        let mut ledger = UsageLedger::new();
+        for id in ["a", "b"] {
+            let day = allowance(Window::Day, 1000, 999, Some(DAY), Basis::Provider);
+            let minute = allowance(Window::Minute, 8000, 7200, Some(80), Basis::Provider);
+            ledger.apply_snapshot(id, &snapshot(vec![day], vec![minute], 10));
+        }
+        let two = vec![entry("a", "Groq 120B"), entry("b", "Groq 20B")];
+        let overall = ledger.overall(&two, 20);
+        assert_eq!(overall.percent_left, Some(100));
+        assert_eq!(overall.state, MeterState::Ok);
+        assert_eq!(
+            overall.headline,
+            "About 100% of today's free allowance is left across 2 models."
+        );
+    }
+
+    #[test]
+    fn a_nearly_empty_per_minute_window_is_said_separately_in_words() {
+        let mut ledger = UsageLedger::new();
+        let day = allowance(Window::Day, 1000, 990, Some(DAY), Basis::Provider);
+        let minute = allowance(Window::Minute, 8000, 400, Some(40), Basis::Provider);
+        ledger.apply_snapshot("a", &snapshot(vec![day], vec![minute], 10));
+        let one = vec![entry("a", "Groq")];
+        let overall = ledger.overall(&one, 20);
+        assert_eq!(overall.percent_left, Some(99));
+        assert_eq!(overall.state, MeterState::Ok);
+        assert_eq!(
+            overall.headline,
+            "About 99% of today's free allowance is left across 1 model. Groq is near its per-minute limit. It will be ready again in 20 s."
+        );
+    }
+
+    #[test]
+    fn a_model_with_only_a_per_minute_limit_has_no_limit_for_today() {
+        let mut ledger = UsageLedger::new();
+        let minute = allowance(Window::Minute, 8000, 7200, Some(80), Basis::Provider);
+        ledger.apply_snapshot("a", &snapshot(vec![], vec![minute], 10));
+        ledger.record(&event(11, "a", 5, 5));
+        let overall = ledger.overall(&[entry("a", "Groq")], 20);
+        assert_eq!(overall.state, MeterState::Unknown);
+        assert_eq!(overall.percent_left, None);
+        assert!(
+            overall.headline.contains("1 request today"),
+            "{}",
+            overall.headline
         );
     }
 
