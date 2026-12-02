@@ -1,0 +1,287 @@
+// The Voice room with live speech to speech, against a local stand-in for the Gemini Live socket.
+// The real service runs, with a saved Google connection holding a made-up key. Only the request
+// for the short-lived token is answered by the test, so no key and no sound ever leaves this PC.
+// The page's own Content-Security-Policy is rewritten for the stand-in socket; the real header is
+// checked first.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { chromium, startDemoHarness } from './demo-provider.mjs';
+import { replySound, startFakeLive, waitFor } from './fake-live-socket.mjs';
+import { FAKE_KEY, GEMINI_ADDRESS, instrumentSound, launchOptions, overflowing, readConversations, stateWord, stubSpeech, voiceFrame, waitForState } from './voice-support.mjs';
+
+const harness = await startDemoHarness({ evidence: process.env.STUDY_COACH_UI_EVIDENCE });
+const evidence = harness.evidence;
+await mkdir(evidence, { recursive: true });
+const checks = [];
+const check = name => checks.push(name);
+const live = await startFakeLive();
+const consoleLines = [];
+const current = {};
+let browser;
+try {
+  await harness.api('/api/connections', { provider: 'custom', name: 'Gemini test', model: 'gemini-test', endpoint: GEMINI_ADDRESS, api_key: FAKE_KEY });
+  const note = await harness.api('/api/sources', { title: 'Heart notes', text: 'The heart has four chambers.' });
+  const noteId = note.sources.find(source => source.title === 'Heart notes').id;
+
+  browser = await chromium.launch(launchOptions);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['microphone'] });
+  await context.addInitScript(instrumentSound);
+  await context.addInitScript(stubSpeech, { recognition: true });
+  const sessionRequests = [];
+  const setupFor = (mode, instruction) => ({ setup: {
+    model: 'models/gemini-3.8-live',
+    generationConfig: { responseModalities: ['AUDIO'] },
+    systemInstruction: { parts: [{ text: instruction }] },
+    realtimeInputConfig: { automaticActivityDetection: mode === 'push-to-talk' ? { disabled: true } : { silenceDurationMs: 700 } },
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+  } });
+  // The real route would ask Google for the token, so the test answers it with the stand-in socket.
+  await context.route('**/api/voice/session', async route => {
+    const request = JSON.parse(route.request().postData());
+    sessionRequests.push(request);
+    await route.fulfill({ json: {
+      engine: 'gemini-live', mode: request.mode, model: 'gemini-3.8-live', url: live.address, token: live.token,
+      expires_at: Math.floor(Date.now() / 1000) + 1200, session_seconds: 900,
+      setup: setupFor(request.mode, 'You are a patient voice tutor for anyone who studies.'),
+      notes: { shared: request.source_ids ? request.source_ids.length : 0, trimmed: false },
+    } });
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  context.on('console', message => consoleLines.push(`${message.type()}: ${message.text()}`));
+
+  // The security headers: only the voice document may open the live socket.
+  const main = await page.request.get(harness.url);
+  const voiceDocument = await page.request.get(`${harness.url}voice`);
+  assert.doesNotMatch(main.headers()['content-security-policy'], /wss:|googleapis/);
+  assert.match(main.headers()['content-security-policy'], /connect-src 'self';/);
+  assert.match(main.headers()['content-security-policy'], /frame-src 'self'/);
+  assert.match(voiceDocument.headers()['content-security-policy'], /connect-src 'self' wss:\/\/generativelanguage\.googleapis\.com;/);
+  assert.match(voiceDocument.headers()['content-security-policy'], /frame-ancestors 'self'/);
+  assert.equal(main.headers()['permissions-policy'], 'microphone=(self)');
+  assert.equal(voiceDocument.headers()['permissions-policy'], 'microphone=(self)');
+  check('security headers per document');
+
+  await page.goto(`${harness.url}#voice`);
+  assert.match(await page.locator('#voice-frame').getAttribute('allow'), /microphone/);
+  let frame = await voiceFrame(page);
+  current.frame = frame;
+  await frame.locator('#engine-name').filter({ hasText: 'Gemini Live' }).waitFor();
+  assert.match(await frame.locator('#engine-leaves').innerText(), /voice.*Google/);
+  assert.equal(await page.locator('#page-label').innerText(), 'Voice room');
+  check('Voice room opens in a frame with the microphone allowed and names Gemini Live');
+
+  // With the real policy the stand-in socket is blocked, and the page falls back in plain words.
+  await frame.locator('#hands-free').click();
+  await frame.locator('#notice').filter({ hasText: /Live voice could not start/ }).waitFor();
+  assert.match(await frame.locator('#notice-text').innerText(), /relay is being used instead/);
+  assert.equal(live.sessions.length, 0);
+  assert.match(await frame.locator('#engine-name').innerText(), /^Relay/);
+  check('the real policy blocks other sockets and the page falls back to the relay');
+
+  // Now let the voice document reach the stand-in socket.
+  await context.route(`${harness.url}voice`, async route => {
+    const response = await route.fetch();
+    const headers = response.headers();
+    headers['content-security-policy'] = headers['content-security-policy'].replace("connect-src 'self'", `connect-src 'self' ws://127.0.0.1:${live.port}`);
+    await route.fulfill({ response, headers });
+  });
+  await page.reload();
+  frame = await voiceFrame(page);
+  current.frame = frame;
+  await frame.locator('#engine-name').filter({ hasText: 'Gemini Live' }).waitFor();
+  await frame.locator('#hands-free').click();
+  await waitFor(() => live.sessions.length === 1, 'the first live session');
+  const session = live.current();
+  await waitFor(() => session.setup, 'the setup message');
+  assert.equal(session.setup.model, 'models/gemini-3.8-live');
+  assert.deepEqual(session.setup.generationConfig.responseModalities, ['AUDIO']);
+  assert.deepEqual(session.setup.inputAudioTranscription, {});
+  assert.deepEqual(session.setup.outputAudioTranscription, {});
+  assert.match(session.setup.systemInstruction.parts[0].text, /patient voice tutor/);
+  assert.equal(session.messages[0].setup !== undefined, true, 'setup is the first message');
+  assert.equal(live.refused.length, 0);
+  assert.ok(session.request.url.includes(encodeURIComponent(live.token)) || session.request.url.includes(live.token.replace('/', '%2F')));
+  await waitForState(frame, 'Listening');
+  assert.equal(await frame.locator('#hands-free').getAttribute('aria-pressed'), 'true');
+  assert.equal(sessionRequests.at(-1).source_ids, undefined);
+  check('setup is the first message and the token is passed to the socket');
+
+  // The microphone reaches the socket as 16 kHz 16-bit sound in blocks of 50 milliseconds.
+  await waitFor(() => session.audio.length >= 12, 'microphone frames');
+  for (const frameData of session.audio.slice(0, 12)) {
+    assert.equal(frameData.mimeType, 'audio/pcm;rate=16000');
+    assert.equal(Buffer.from(frameData.data, 'base64').length, 1600);
+  }
+  await waitFor(() => session.audio.some(frameData => Buffer.from(frameData.data, 'base64').some(byte => byte !== 0)), 'sound in the microphone frames', 20000);
+  check('audio frames flow as 16 kHz 16-bit PCM');
+
+  // The service transcribes the learner and replies with sound; both sides are captioned.
+  const send = message => session.send(message);
+  const chunk = milliseconds => ({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: replySound(milliseconds) } }] } } });
+  send({ serverContent: { inputTranscription: { text: 'What is a ' } } });
+  send({ serverContent: { inputTranscription: { text: 'chamber?' } } });
+  for (let index = 0; index < 3; index++) send(chunk(300));
+  send({ serverContent: { outputTranscription: { text: 'A chamber is a room ' } } });
+  send({ serverContent: { outputTranscription: { text: 'in the heart.' } } });
+  await frame.locator('.line.user .said').filter({ hasText: 'What is a chamber?' }).waitFor();
+  await frame.locator('.line.tutor .said').filter({ hasText: 'A chamber is a room in the heart.' }).waitFor();
+  await waitForState(frame, 'Speaking');
+  const played = await frame.evaluate(() => window.__sound.started);
+  assert.equal(played.length, 3);
+  for (const piece of played) { assert.equal(piece.rate, 24000); assert.ok(piece.peak > 0.1, 'the reply is real sound'); }
+  for (let index = 0; index < 2; index++) {
+    assert.ok(Math.abs(played[index + 1].when - (played[index].when + played[index].duration)) < 0.001, 'replies play without gaps');
+  }
+  await waitForState(frame, 'Listening');
+  check('reply audio plays gaplessly at 24 kHz and both sides are captioned');
+
+  // An interruption stops the sound at once; what comes after it plays again.
+  send({ serverContent: { interrupted: true } });
+  await frame.waitForTimeout(100);
+  for (let index = 0; index < 6; index++) send(chunk(400));
+  await waitForState(frame, 'Speaking');
+  const stoppedBefore = await frame.evaluate(() => window.__sound.stopped);
+  send({ serverContent: { interrupted: true } });
+  await waitForState(frame, 'Listening');
+  assert.ok(await frame.evaluate(before => window.__sound.stopped > before, stoppedBefore), 'playing sound was stopped');
+  const startedAfterInterrupt = await frame.evaluate(() => window.__sound.started.length);
+  send(chunk(200));
+  await waitForState(frame, 'Speaking');
+  assert.equal(await frame.evaluate(() => window.__sound.started.length), startedAfterInterrupt + 1);
+  await waitForState(frame, 'Listening');
+  check('an interruption stops playback at once and later replies play');
+
+  // The Escape key stops the tutor too, and the rest of that reply is thrown away.
+  for (let index = 0; index < 6; index++) send(chunk(400));
+  await waitForState(frame, 'Speaking');
+  const stoppedByKey = await frame.evaluate(() => window.__sound.stopped);
+  await frame.locator('body').press('Escape');
+  await waitForState(frame, 'Listening');
+  assert.ok(await frame.evaluate(before => window.__sound.stopped > before, stoppedByKey));
+  const startedByKey = await frame.evaluate(() => window.__sound.started.length);
+  send(chunk(300));
+  await frame.waitForTimeout(300);
+  assert.equal(await frame.evaluate(() => window.__sound.started.length), startedByKey, 'the rest of the stopped reply is not played');
+  check('the Escape key stops the tutor');
+
+  // The transcript and the usage are saved.
+  send({ serverContent: { inputTranscription: { text: 'Thank you.' } } });
+  send({ serverContent: { outputTranscription: { text: 'You are welcome.' } } });
+  send({ usageMetadata: { promptTokenCount: 50, responseTokenCount: 20, totalTokenCount: 70 } });
+  send({ serverContent: { turnComplete: true } });
+  await frame.locator('#saved-note').filter({ hasText: 'Saved on this computer.' }).waitFor();
+  const saved = await waitFor(async () => {
+    const found = (await readConversations(harness.dataDir)).conversations;
+    return found.some(conversation => conversation.turns.some(turn => turn.role === 'tutor' && turn.text === 'You are welcome.')) ? found : null;
+  }, 'the saved transcript');
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].engine, 'gemini-live');
+  assert.ok(saved[0].turns.some(turn => turn.role === 'user' && turn.text === 'What is a chamber?'));
+  assert.ok(saved[0].turns.some(turn => turn.role === 'tutor' && turn.text === 'A chamber is a room in the heart.'));
+  assert.ok(saved[0].turns.some(turn => turn.role === 'user' && turn.text === 'Thank you.'));
+  const usage = await harness.api('/api/usage');
+  const voiceEvent = usage.recent.find(event => event.task === 'voice');
+  assert.equal(voiceEvent.input_tokens, 50);
+  assert.equal(voiceEvent.output_tokens, 20);
+  check('the transcript is saved to conversations.json and the usage is recorded');
+
+  // The time limit shows a notice with a one-click restart.
+  send({ goAway: { timeLeft: '5s' } });
+  await frame.locator('#notice').filter({ hasText: /time limit/ }).waitFor();
+  session.close();
+  await frame.locator('#notice-text').filter({ hasText: /reached its time limit/ }).waitFor();
+  assert.equal(await frame.locator('#notice-action').innerText(), 'Restart');
+  await waitForState(frame, 'Ready');
+  assert.equal(await frame.locator('#hands-free').getAttribute('aria-pressed'), 'false');
+  await frame.locator('#notice-action').click();
+  await waitFor(() => live.sessions.length === 2, 'the restarted session');
+  await waitForState(frame, 'Listening');
+  assert.equal(await frame.locator('#notice').isHidden(), true);
+  assert.ok(live.sessions[0].closed);
+  check('the time limit shows a notice and one click restarts the session');
+
+  // Push-to-talk: sound flows only while the button is held, in one session.
+  await frame.locator('#hands-free').click();
+  await waitForState(frame, 'Ready');
+  const talk = frame.locator('#talk');
+  await talk.hover();
+  await page.mouse.down();
+  await waitFor(() => live.sessions.length === 3, 'the push-to-talk session');
+  const pushed = live.current();
+  await waitFor(() => pushed.activity.length === 1 && pushed.audio.length >= 4, 'activity start and sound');
+  assert.equal(pushed.setup.realtimeInputConfig.automaticActivityDetection.disabled, true);
+  assert.equal(await talk.getAttribute('aria-pressed'), 'true');
+  await page.mouse.up();
+  await waitFor(() => pushed.activity.length === 2, 'activity end');
+  assert.deepEqual(pushed.activity, ['start', 'end']);
+  await frame.waitForTimeout(250);
+  const afterRelease = pushed.audio.length;
+  await frame.waitForTimeout(500);
+  assert.equal(pushed.audio.length, afterRelease, 'no sound is sent while the button is up');
+  await talk.focus();
+  await page.keyboard.down('Space');
+  await waitFor(() => pushed.activity.length === 3, 'a second hold from the keyboard');
+  await page.keyboard.up('Space');
+  await waitFor(() => pushed.activity.length === 4, 'the second release');
+  assert.equal(live.sessions.length, 3, 'push-to-talk keeps one session');
+  check('push-to-talk sends sound only while held, by mouse and by keyboard');
+
+  // Notes are shared only when ticked.
+  await frame.locator('#end').click();
+  await waitForState(frame, 'Ready');
+  await frame.locator('#notes summary').click();
+  await frame.locator('#notes-list label').filter({ hasText: 'Heart notes' }).locator('input').check();
+  await frame.locator('#hands-free').click();
+  await waitFor(() => live.sessions.length === 4, 'a session with notes');
+  assert.deepEqual(sessionRequests.at(-1).source_ids, [noteId]);
+  assert.equal(await frame.locator('#notes-summary').innerText(), '1 chosen');
+  check('only ticked notes are named in the session request');
+
+  // Layout: phone to 5K, light and dark, motion settings, 44 px targets.
+  for (const [width, height] of [[360, 740], [768, 1024], [1440, 1000], [2560, 1440], [5120, 1440]]) {
+    await page.setViewportSize({ width, height });
+    await frame.waitForTimeout(150);
+    assert.equal(await overflowing(frame), false, `the room fits at ${width}`);
+    assert.equal(await overflowing(page), false, `the page fits at ${width}`);
+    for (const id of ['#talk', '#hands-free']) {
+      const box = await frame.locator(id).boundingBox();
+      assert.ok(box.height >= 44 && box.width >= 44, `${id} is at least 44 px at ${width}`);
+    }
+    await page.screenshot({ path: path.join(evidence, `voice-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  const light = await frame.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const dark = await frame.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  assert.notEqual(light, dark);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await frame.waitForFunction(() => document.documentElement.dataset.motion === 'full');
+  assert.equal(await frame.locator('.ring-one').evaluate(node => getComputedStyle(node).animationName), 'ring');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await frame.waitForFunction(() => document.documentElement.dataset.motion === 'reduced');
+  assert.equal(await frame.locator('.ring-one').evaluate(node => getComputedStyle(node).animationName), 'none');
+  check('no overflow from 360 to 5120 px, 44 px controls, both themes, motion respected');
+
+  // Leaving the page ends the conversation and releases the microphone.
+  const last = live.current();
+  await page.locator('.nav-item[data-page="notes"]').click();
+  await waitFor(() => last.closed, 'the socket to close after leaving');
+  check('leaving the page closes the live connection');
+
+  assert.deepEqual(pageErrors, []);
+  console.log(`PASS: ${checks.length} voice room live checks (${checks.join('; ')}).`);
+  console.log(`Screenshots: ${evidence}`);
+} catch (error) {
+  if (current.frame) console.error('The page showed:', await current.frame.locator('#state-word').innerText().catch(() => '?'), '|', await current.frame.locator('#notice-text').innerText().catch(() => '?'));
+  console.error(`Browser console during the failure:\n${consoleLines.slice(-20).join('\n')}`);
+  throw error;
+} finally {
+  if (browser) await browser.close();
+  await live.close();
+  await harness.close();
+}

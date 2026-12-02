@@ -1,0 +1,191 @@
+// The Voice room's relay: the browser listens, the tutor answers through the Conductor and the
+// browser reads the answer aloud a sentence at a time. The browser's speech features are stand-ins
+// so each step can be driven; the real service, the real chat route and a local model stand-in run.
+// Push-to-talk dictation records with Edge's fake microphone; only the Groq call itself is answered
+// by the test, so no sound leaves this PC.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { chromium, fixtureModel, fixtureName, startDemoHarness } from './demo-provider.mjs';
+import { waitFor } from './fake-live-socket.mjs';
+import { FAKE_KEY, launchOptions, overflowing, readConversations, stubSpeech, voiceFrame, waitForState } from './voice-support.mjs';
+
+const harness = await startDemoHarness({ evidence: process.env.STUDY_COACH_UI_EVIDENCE });
+const evidence = harness.evidence;
+await mkdir(evidence, { recursive: true });
+const checks = [];
+const check = name => checks.push(name);
+const consoleLines = [];
+let browser;
+try {
+  await harness.api('/api/connections', { provider: 'custom', name: fixtureName, model: fixtureModel, endpoint: harness.endpoint, api_key: '' });
+  const note = await harness.api('/api/sources', { title: 'Heart notes', text: 'The heart has four chambers.' });
+  const noteId = note.sources.find(source => source.title === 'Heart notes').id;
+  const tutorQuestions = () => harness.calls.filter(call => call.kind === 'tutor').map(call => call.question);
+
+  browser = await chromium.launch(launchOptions);
+  const open = async (options, size = { width: 1440, height: 1000 }) => {
+    const context = await browser.newContext({ viewport: size, permissions: ['microphone'] });
+    await context.addInitScript(stubSpeech, options);
+    const page = await context.newPage();
+    page.errors = [];
+    page.chats = [];
+    page.on('pageerror', error => page.errors.push(error.message));
+    context.on('console', message => consoleLines.push(`${message.type()}: ${message.text()}`));
+    page.on('request', request => { if (request.url().endsWith('/api/chat')) page.chats.push(JSON.parse(request.postData())); });
+    await page.goto(`${harness.url}#voice`);
+    return { context, page, frame: await voiceFrame(page) };
+  };
+  const hear = (frame, text, final) => frame.evaluate(([words, isFinal]) => {
+    const recognition = window.__speech.recognitions.at(-1);
+    recognition.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: words }], { isFinal })] });
+  }, [text, final]);
+  const speech = frame => frame.evaluate(() => ({ spoken: window.__speech.spoken.slice(), cancelled: window.__speech.cancelled, recognitions: window.__speech.recognitions.length }));
+
+  // Part one: a browser that listens and speaks.
+  let { context, page, frame } = await open({ recognition: true });
+  await frame.locator('#engine-name').filter({ hasText: 'Relay' }).waitFor();
+  assert.match(await frame.locator('#engine-leaves').innerText(), /browser turns your speech into text/);
+  assert.equal(await frame.locator('#hands-free').isEnabled(), true);
+  assert.equal(await frame.locator('#talk').isEnabled(), true);
+  check('the relay is named, says what leaves this computer and both controls are ready');
+
+  await frame.locator('#hands-free').click();
+  await waitForState(frame, 'Listening');
+  const listening = await frame.evaluate(() => { const recognition = window.__speech.recognitions.at(-1); return { started: recognition.started, continuous: recognition.continuous, interim: recognition.interimResults }; });
+  assert.deepEqual(listening, { started: true, continuous: true, interim: true });
+  await hear(frame, 'what is a', false);
+  await frame.locator('.line.user.interim .said').filter({ hasText: 'what is a' }).waitFor();
+  await hear(frame, 'What is a chamber?', true);
+  await frame.locator('.line.tutor .said').filter({ hasText: 'Local demonstration fixture reply.' }).waitFor();
+  assert.equal(await frame.locator('.line.user .said').innerText(), 'What is a chamber?');
+  await waitForState(frame, 'Speaking');
+  const first = await speech(frame);
+  assert.equal(first.spoken.length, 3, 'the reply is spoken one sentence at a time');
+  assert.ok(first.spoken.every(sentence => sentence.length <= 220));
+  assert.match(first.spoken.at(-1), /Local demonstration fixture reply\./);
+  assert.deepEqual(tutorQuestions(), ['What is a chamber?']);
+  assert.equal(page.chats[0].mode, 'voice');
+  assert.equal(page.chats[0].ask, 'best');
+  assert.equal(page.chats[0].source_ids, undefined);
+  check('speech becomes a tutor question and the reply is captioned and spoken sentence by sentence');
+
+  // The learner interrupts by speaking, then with a key.
+  await hear(frame, 'wait', false);
+  await waitForState(frame, 'Listening');
+  assert.equal((await speech(frame)).cancelled > first.cancelled, true, 'speaking stops the voice');
+  await hear(frame, 'Tell me more.', true);
+  await frame.locator('.line.tutor .said').filter({ hasText: 'Tell me more.' }).waitFor();
+  await waitForState(frame, 'Speaking');
+  const beforeKey = (await speech(frame)).cancelled;
+  await frame.locator('#hands-free').press('Escape');
+  await waitForState(frame, 'Listening');
+  assert.ok((await speech(frame)).cancelled > beforeKey, 'the Escape key stops the voice');
+  assert.equal(page.chats[1].history.best.length, 2, 'the earlier turn travels as history');
+  check('the learner can interrupt by speaking and with a key');
+
+  // Reading to the end returns to listening.
+  await hear(frame, 'One more thing.', true);
+  await waitForState(frame, 'Speaking');
+  for (let index = 0; index < 3; index++) await frame.evaluate(() => window.speechSynthesis.finishNext());
+  await waitForState(frame, 'Listening');
+  const saved = await waitFor(async () => {
+    const found = (await readConversations(harness.dataDir)).conversations;
+    return found.length === 1 && found[0].turns.length >= 6 ? found : null;
+  }, 'the relay transcript');
+  assert.equal(saved[0].engine, 'relay');
+  assert.equal(saved[0].turns[0].role, 'user');
+  assert.equal(saved[0].turns[0].text, 'What is a chamber?');
+  assert.equal(saved[0].turns[1].role, 'tutor');
+  const usage = await harness.api('/api/usage');
+  assert.ok(usage.recent.some(event => event.task === 'voice'), 'the Conductor counted the relay turn as a voice turn');
+  check('the transcript is saved and the Conductor counted the turns');
+
+  // Push-to-talk with the browser's recognition.
+  await frame.locator('#hands-free').click();
+  await waitForState(frame, 'Ready');
+  const talk = frame.locator('#talk');
+  await frame.locator('#notes summary').click();
+  await frame.locator('#notes-list label').filter({ hasText: 'Heart notes' }).locator('input').check();
+  await talk.hover();
+  await page.mouse.down();
+  await waitFor(async () => (await frame.evaluate(() => { const recognition = window.__speech.recognitions.at(-1); return recognition.started && !recognition.continuous; })), 'a one-shot recognition');
+  assert.equal(await talk.getAttribute('aria-pressed'), 'true');
+  await hear(frame, 'Say it simply.', true);
+  await page.mouse.up();
+  await frame.locator('.line.tutor .said').filter({ hasText: 'Say it simply.' }).waitFor();
+  assert.ok(tutorQuestions().includes('Say it simply.'));
+  assert.deepEqual(page.chats.at(-1).source_ids, [noteId]);
+  await context.close();
+  check('push-to-talk asks one question per hold and names only ticked notes');
+
+  // A browser that cannot read aloud still shows the answer as captions.
+  ({ context, page, frame } = await open({ recognition: true, synthesis: false }));
+  await frame.locator('#notice-text').filter({ hasText: /cannot read answers aloud/ }).waitFor();
+  await frame.locator('#hands-free').click();
+  await waitForState(frame, 'Listening');
+  await hear(frame, 'Why captions?', true);
+  await frame.locator('.line.tutor .said').filter({ hasText: 'Why captions?' }).waitFor();
+  await waitForState(frame, 'Listening');
+  await context.close();
+  check('without speech output the answer is captioned and the page says so');
+
+  // A browser without recognition and no Groq connection cannot hear, and says so plainly.
+  ({ context, page, frame } = await open({ recognition: false }));
+  await frame.locator('#engine-name').filter({ hasText: 'Relay' }).waitFor();
+  assert.equal(await frame.locator('#talk').isDisabled(), true);
+  assert.equal(await frame.locator('#hands-free').isDisabled(), true);
+  assert.match(await frame.locator('#notice-text').innerText(), /cannot turn speech into words/);
+  assert.match(await frame.locator('#notice-text').innerText(), /Groq connection in Models/);
+  await context.close();
+  check('no recognition and no Groq connection: both controls are off and the page says why');
+
+  // The same browser with a saved Groq connection offers push-to-talk dictation.
+  const groq = await harness.api('/api/connections', { provider: 'groq', name: 'Groq test', model: 'llama-test-8b', api_key: FAKE_KEY });
+  const groqId = groq.profiles.find(profile => profile.name === 'Groq test').id;
+  await harness.api('/api/models/preferences', { enabled: { [groqId]: false } });
+  ({ context, page, frame } = await open({ recognition: false }));
+  const uploads = [];
+  await context.route('**/api/voice/transcribe', async route => {
+    uploads.push(JSON.parse(route.request().postData()));
+    await route.fulfill({ json: { text: 'Dictated question words' } });
+  });
+  await page.reload();
+  frame = await voiceFrame(page);
+  await frame.locator('#engine-name').filter({ hasText: 'Relay' }).waitFor();
+  assert.equal(await frame.locator('#hands-free').isDisabled(), true);
+  assert.equal(await frame.locator('#talk').isEnabled(), true);
+  assert.match(await frame.locator('#notice-text').innerText(), /sends each recording to Groq/);
+  assert.match(await frame.locator('#engine-leaves').innerText(), /recording you make goes to Groq/);
+  const dictate = frame.locator('#talk');
+  await dictate.hover();
+  await page.mouse.down();
+  await waitForState(frame, 'Listening');
+  await frame.waitForTimeout(1200);
+  await page.mouse.up();
+  await frame.locator('.line.tutor .said').filter({ hasText: 'Dictated question words' }).waitFor();
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0].mime, /^audio\//);
+  assert.ok(uploads[0].audio_base64.length > 200);
+  assert.ok(tutorQuestions().includes('Dictated question words'));
+  assert.equal(await frame.locator('.line.user .said').first().innerText(), 'Dictated question words');
+  check('without recognition, a saved Groq connection offers push-to-talk dictation');
+
+  // Layout of the relay's own states.
+  for (const [width, height] of [[360, 740], [1440, 1000], [5120, 1440]]) {
+    await page.setViewportSize({ width, height });
+    await frame.waitForTimeout(150);
+    assert.equal(await overflowing(frame), false, `the room fits at ${width}`);
+    await page.screenshot({ path: path.join(evidence, `voice-relay-${width}.png`) });
+  }
+  assert.deepEqual(page.errors, []);
+  await context.close();
+  console.log(`PASS: ${checks.length} voice room relay checks (${checks.join('; ')}).`);
+  console.log(`Screenshots: ${evidence}`);
+} catch (error) {
+  console.error(`Browser console during the failure:\n${consoleLines.filter(line => !line.startsWith('verbose')).slice(-20).join('\n')}`);
+  throw error;
+} finally {
+  if (browser) await browser.close();
+  await harness.close();
+}
