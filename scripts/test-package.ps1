@@ -102,7 +102,11 @@ try {
     }
     Assert-CoachPackage ($null -ne $CoachUrl) 'The installed application did not report a local server URL.'
     $CoachState = Invoke-RestMethod -Uri ($CoachUrl + '/api/state') -Method Get
-    Assert-CoachPackage (@($CoachState.sources).Count -gt 0) 'Installed app did not load bundled notes.'
+    Assert-CoachPackage (@($CoachState.sources).Count -eq 0) 'A fresh workspace must start empty; sample notes are a choice.'
+    $CoachHeaders = @{ 'X-Coach-Token' = $CoachState.csrf_token; 'Origin' = $CoachUrl }
+    Invoke-RestMethod -Uri ($CoachUrl + '/api/sources/sample') -Method Post -Headers $CoachHeaders -ContentType 'application/json' -Body '{}' | Out-Null
+    $CoachSampled = Invoke-RestMethod -Uri ($CoachUrl + '/api/state') -Method Get
+    Assert-CoachPackage (@($CoachSampled.sources).Count -gt 0) 'Installed app did not offer its bundled sample notes.'
     Assert-CoachPackage (-not $CoachState.keys.groq -and -not $CoachState.keys.nvidia) 'Fresh app data unexpectedly has credentials.'
     Assert-CoachPackage (Test-Path -LiteralPath (Join-Path $CoachData '.env')) 'First launch did not create the key file.'
     $CoachKeyFile = [IO.File]::ReadAllLines((Join-Path $CoachData '.env'))
@@ -111,7 +115,7 @@ try {
             Assert-CoachPackage ($Matches[2] -eq '') 'A fresh key file contains a nonempty credential.'
         }
     }
-    $CoachChecks.Add('Installed binary served bundled notes on loopback and created a blank key file in isolated app data.')
+    $CoachChecks.Add('Installed binary started with an empty workspace, added its bundled sample notes on request over loopback and created a blank key file in isolated app data.')
     Stop-Process -Id $CoachProcess.Id
     $CoachProcess.WaitForExit()
     $CoachProcess = $null
