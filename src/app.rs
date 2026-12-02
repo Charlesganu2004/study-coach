@@ -109,11 +109,16 @@ const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
     ("/print.css", CSS, include_bytes!("../web/print.css")),
     ("/guide.css", CSS, include_bytes!("../web/guide.css")),
     ("/tutor.css", CSS, include_bytes!("../web/tutor.css")),
+    ("/tokens.css", CSS, include_bytes!("../web/tokens.css")),
+    ("/meters.css", CSS, include_bytes!("../web/meters.css")),
+    ("/models.css", CSS, include_bytes!("../web/models.css")),
     ("/app.js", JS, include_bytes!("../web/app.js")),
     ("/guide.js", JS, include_bytes!("../web/guide.js")),
     ("/navigation.js", JS, include_bytes!("../web/navigation.js")),
     ("/tutor.js", JS, include_bytes!("../web/tutor.js")),
     ("/materials.js", JS, include_bytes!("../web/materials.js")),
+    ("/meters.js", JS, include_bytes!("../web/meters.js")),
+    ("/models.js", JS, include_bytes!("../web/models.js")),
 ];
 
 struct Response {
@@ -2097,6 +2102,26 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, random_token().unwrap());
+    }
+
+    #[test]
+    fn every_stylesheet_and_script_in_the_page_has_a_table_entry() {
+        let page = include_str!("../web/index.html");
+        let mut references = Vec::new();
+        for (marker, attribute) in [("<link ", "href=\""), ("<script ", "src=\"")] {
+            for tag in page.split(marker).skip(1) {
+                let tag = &tag[..tag.find('>').unwrap()];
+                let start = tag.find(attribute).unwrap() + attribute.len();
+                references.push(&tag[start..start + tag[start..].find('"').unwrap()]);
+            }
+        }
+        assert!(references.len() >= 13);
+        for path in references {
+            assert!(
+                STATIC_ASSETS.iter().any(|(known, _, _)| *known == path),
+                "{path} is referenced by index.html but missing from STATIC_ASSETS"
+            );
+        }
     }
 
     #[test]
