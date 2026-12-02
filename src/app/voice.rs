@@ -19,6 +19,10 @@ const MAX_TOKENS_PER_POST: u64 = 10_000_000;
 /// The largest request body of the dictation route: a recording in base64 plus its JSON.
 pub(super) const TRANSCRIBE_BODY_LIMIT: usize = 9 * 1024 * 1024;
 const ENGINES: [&str; 2] = ["gemini-live", "relay"];
+/// The kind and the name letter of the entries this file owns; the other kinds belong to their
+/// own writers.
+const VOICE_KIND: &str = "voice";
+const VOICE_PREFIX: char = 'v';
 
 const GEMINI_LEAVES: &str = "While the room is open, your voice and the tutor's replies travel to Google. Your notes go too, but only the ones you tick.";
 const RELAY_LEAVES: &str = "Your browser turns your speech into text. Depending on the browser, that step may use its maker's speech service. The text, and any notes you tick, go to the model that answers.";
@@ -82,18 +86,46 @@ impl Conversations {
         })
     }
 
+    /// The checks on one saved conversation. Every entry, whoever wrote it, has a `kind`, a
+    /// name made of one lower case letter and a number below `next_id`, and the times
+    /// `started` and `updated`. Voice transcripts own the letter `v` and the kind `voice` and
+    /// are checked in full. An entry of any other kind, for example the tutor's, is checked for
+    /// the common fields only and is kept exactly as its writer left it.
     fn check_entry(entry: &Value, next_id: u64) -> Result<String, &'static str> {
         let id = entry["id"].as_str().ok_or("A conversation has no name.")?;
-        id.strip_prefix('v')
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|number| *number > 0 && *number < next_id && id == format!("v{number}"))
+        let kind = entry["kind"]
+            .as_str()
+            .filter(|kind| {
+                !kind.is_empty()
+                    && kind.len() <= 32
+                    && kind
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+            })
+            .ok_or("A conversation has no type.")?;
+        let mut letters = id.chars();
+        let prefix = letters
+            .next()
+            .filter(char::is_ascii_lowercase)
             .ok_or("A conversation has an invalid name.")?;
-        if entry["kind"] != "voice"
-            || !entry["engine"]
-                .as_str()
-                .is_some_and(|engine| ENGINES.contains(&engine))
-            || entry["started"].as_u64().is_none()
-            || entry["updated"].as_u64().is_none()
+        letters
+            .as_str()
+            .parse::<u64>()
+            .ok()
+            .filter(|number| *number > 0 && *number < next_id && id == format!("{prefix}{number}"))
+            .ok_or("A conversation has an invalid name.")?;
+        if (kind == VOICE_KIND) != (prefix == VOICE_PREFIX) {
+            return Err("A conversation name does not match its type.");
+        }
+        if entry["started"].as_u64().is_none() || entry["updated"].as_u64().is_none() {
+            return Err("A conversation is missing details.");
+        }
+        if kind != VOICE_KIND {
+            return Ok(id.to_owned());
+        }
+        if !entry["engine"]
+            .as_str()
+            .is_some_and(|engine| ENGINES.contains(&engine))
         {
             return Err("A conversation is missing details.");
         }
@@ -119,6 +151,49 @@ impl Conversations {
         Value::Array(self.entries.clone())
     }
 
+    /// One line per saved conversation, newest first: enough for a list the learner can pick
+    /// from, without the words themselves.
+    fn summaries(&self) -> Value {
+        let mut ordered: Vec<(usize, &Value)> = self.entries.iter().enumerate().collect();
+        // Entries saved in the same second keep their order of saving, the later one first.
+        ordered.sort_by_key(|(position, entry)| {
+            std::cmp::Reverse((entry["updated"].as_u64().unwrap_or(0), *position))
+        });
+        Value::Array(
+            ordered
+                .into_iter()
+                .map(|(_, entry)| {
+                    let turns = entry["turns"].as_array();
+                    let first_words = turns
+                        .and_then(|turns| turns.iter().find(|turn| turn["role"] == "user"))
+                        .and_then(|turn| turn["text"].as_str())
+                        .unwrap_or("");
+                    json!({
+                        "id": entry["id"],
+                        "kind": entry["kind"],
+                        "engine": entry["engine"],
+                        "started": entry["started"],
+                        "updated": entry["updated"],
+                        "turns": turns.map_or(0, Vec::len),
+                        "preview": first_words.chars().take(120).collect::<String>(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn find(&self, id: &str) -> Option<&Value> {
+        self.entries.iter().find(|entry| entry["id"] == id)
+    }
+
+    /// The list without one conversation, or nothing when there is no such conversation.
+    fn without(&self, id: &str) -> Option<Self> {
+        self.find(id)?;
+        let mut next = self.clone();
+        next.entries.retain(|entry| entry["id"] != id);
+        Some(next)
+    }
+
     fn to_json(&self) -> String {
         json!({"version":1,"next_id":self.next_id,"conversations":self.entries}).to_string()
     }
@@ -139,7 +214,7 @@ impl Conversations {
                 let entry = next
                     .entries
                     .iter_mut()
-                    .find(|entry| entry["id"] == id)
+                    .find(|entry| entry["id"] == id && entry["kind"] == VOICE_KIND)
                     .ok_or((
                         400,
                         "That voice conversation was not found. Start a new session.".to_owned(),
@@ -163,12 +238,12 @@ impl Conversations {
                 id.to_owned()
             }
             None => {
-                let id = format!("v{}", next.next_id);
+                let id = format!("{VOICE_PREFIX}{}", next.next_id);
                 next.next_id = next
                     .next_id
                     .checked_add(1)
                     .ok_or((500, "Voice conversation numbers ran out.".to_owned()))?;
-                next.entries.push(json!({"id":id,"kind":"voice","engine":engine,"started":now,"updated":now,"turns":turns}));
+                next.entries.push(json!({"id":id,"kind":VOICE_KIND,"engine":engine,"started":now,"updated":now,"turns":turns}));
                 while next.entries.len() > MAX_CONVERSATIONS {
                     next.entries.remove(0);
                 }
@@ -188,6 +263,13 @@ impl Conversations {
         }
         Ok((next, id))
     }
+}
+
+fn missing_conversation() -> (u16, String) {
+    (
+        404,
+        "That conversation was not found. It may already have been deleted.".to_owned(),
+    )
 }
 
 /// A recording on disk for the length of one request. It is removed when this value goes away,
@@ -412,6 +494,36 @@ impl App {
             end -= 1;
         }
         Ok(json!({"text": &text[..end]}))
+    }
+
+    /// GET /api/conversations: the saved conversations, newest first, without their words.
+    pub(super) fn conversation_list(&self) -> Value {
+        json!({"conversations": self.conversations.summaries()})
+    }
+
+    /// GET /api/conversations/{id}: one saved conversation with all its turns.
+    pub(super) fn conversation_get(&self, id: &str) -> Result<Value, (u16, String)> {
+        self.conversations
+            .find(id)
+            .map(|entry| json!({"conversation": entry}))
+            .ok_or_else(missing_conversation)
+    }
+
+    /// DELETE /api/conversations/{id}: removes one conversation from the file for good. The
+    /// file is rewritten first; the list in memory changes only once that worked.
+    pub(super) fn conversation_delete(&mut self, id: &str) -> Result<Value, (u16, String)> {
+        let next = self
+            .conversations
+            .without(id)
+            .ok_or_else(missing_conversation)?;
+        atomic_write(
+            &self.directory,
+            CONVERSATIONS_FILE,
+            next.to_json().as_bytes(),
+        )
+        .map_err(|error| (500, error))?;
+        self.conversations = next;
+        Ok(self.conversation_list())
     }
 
     /// POST /api/voice/transcript: saves the turns of a voice room and counts the usage that

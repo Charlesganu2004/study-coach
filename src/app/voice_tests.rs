@@ -773,6 +773,26 @@ fn a_broken_conversations_file_is_refused_not_replaced() {
             r#"{"version":1,"next_id":3,"conversations":[{"id":"v1","kind":"voice","engine":"relay","started":1,"updated":1,"turns":[]},{"id":"v1","kind":"voice","engine":"relay","started":1,"updated":1,"turns":[]}]}"#,
             "twice",
         ),
+        (
+            r#"{"version":1,"next_id":2,"conversations":[{"id":"v1","kind":"tutor","started":1,"updated":1}]}"#,
+            "does not match its type",
+        ),
+        (
+            r#"{"version":1,"next_id":2,"conversations":[{"id":"t1","kind":"voice","engine":"relay","started":1,"updated":1,"turns":[]}]}"#,
+            "does not match its type",
+        ),
+        (
+            r#"{"version":1,"next_id":2,"conversations":[{"id":"t1","started":1,"updated":1}]}"#,
+            "no type",
+        ),
+        (
+            r#"{"version":1,"next_id":2,"conversations":[{"id":"t1","kind":"tutor","started":"yesterday","updated":1}]}"#,
+            "missing details",
+        ),
+        (
+            r#"{"version":1,"next_id":2,"conversations":[{"id":"T1","kind":"tutor","started":1,"updated":1}]}"#,
+            "invalid name",
+        ),
     ] {
         fs::write(directory.join("conversations.json"), text).unwrap();
         let error = voice::Conversations::load(&directory).err().unwrap();
@@ -920,4 +940,183 @@ fn the_relay_answers_through_the_conductor_as_a_voice_turn() {
     let (_, usage) = call(&mut app, "GET", "/api/usage", None);
     assert_eq!(usage["recent"][0]["task"], "voice");
     finish(app);
+}
+
+fn reload(app: App) -> App {
+    let directory = app.directory.clone();
+    let mut app = app;
+    app._directory_lock = None;
+    drop(app);
+    App::load(
+        directory,
+        "127.0.0.1:4000".into(),
+        "grounded".into(),
+        "full".into(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn saved_conversations_can_be_listed_read_and_deleted_for_good() {
+    let mut app = test_app();
+    let (_, first) = call(
+        &mut app,
+        "POST",
+        "/api/voice/transcript",
+        Some(json!({"engine":"relay","turns":turns(2)})),
+    );
+    let (_, second) = call(
+        &mut app,
+        "POST",
+        "/api/voice/transcript",
+        Some(json!({"engine":"gemini-live","turns":turns(4)})),
+    );
+    let (first_id, second_id) = (
+        first["conversation_id"].as_str().unwrap().to_owned(),
+        second["conversation_id"].as_str().unwrap().to_owned(),
+    );
+
+    let (status, list) = call(&mut app, "GET", "/api/conversations", None);
+    assert_eq!(status, 200);
+    let listed = list["conversations"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(
+        listed[0]["id"],
+        second_id.as_str(),
+        "the newest comes first"
+    );
+    let summary = listed
+        .iter()
+        .find(|entry| entry["id"] == first_id.as_str())
+        .unwrap();
+    assert_eq!(summary["engine"], "relay");
+    assert_eq!(summary["turns"], 2);
+    assert_eq!(summary["preview"], "Turn 0");
+    assert!(!summary.to_string().contains("Turn 1"));
+
+    let (status, one) = call(
+        &mut app,
+        "GET",
+        &format!("/api/conversations/{second_id}"),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(one["conversation"]["turns"].as_array().unwrap().len(), 4);
+    assert_eq!(one["conversation"]["turns"][3]["text"], "Turn 3");
+    let (status, _) = call(&mut app, "GET", "/api/conversations/v99", None);
+    assert_eq!(status, 404);
+
+    // Deleting needs the same proof of session as every other change.
+    let origin = format!("http://{}", app.authority);
+    let bare = Request {
+        method: "DELETE".into(),
+        path: format!("/api/conversations/{first_id}"),
+        headers: BTreeMap::from([
+            ("host".to_owned(), app.authority.clone()),
+            ("origin".to_owned(), origin),
+        ]),
+        body: Vec::new(),
+    };
+    assert_eq!(app.dispatch(&bare).status, 403);
+    assert!(app.conversations.find(&first_id).is_some());
+
+    let (status, after) = call(
+        &mut app,
+        "DELETE",
+        &format!("/api/conversations/{first_id}"),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(after["conversations"].as_array().unwrap().len(), 1);
+    let (status, _) = call(
+        &mut app,
+        "GET",
+        &format!("/api/conversations/{first_id}"),
+        None,
+    );
+    assert_eq!(status, 404);
+    let (status, _) = call(
+        &mut app,
+        "DELETE",
+        &format!("/api/conversations/{first_id}"),
+        None,
+    );
+    assert_eq!(status, 404);
+    let on_disk: Value = serde_json::from_str(
+        &fs::read_to_string(app.directory.join("conversations.json")).unwrap(),
+    )
+    .unwrap();
+    let names: Vec<&str> = on_disk["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, [second_id.as_str()]);
+
+    let mut reloaded = reload(app);
+    assert!(reloaded.conversations.find(&first_id).is_none());
+    assert!(reloaded.conversations.find(&second_id).is_some());
+    let (_, list) = call(&mut reloaded, "GET", "/api/conversations", None);
+    assert_eq!(list["conversations"].as_array().unwrap().len(), 1);
+    finish(reloaded);
+}
+
+#[test]
+fn another_kind_of_conversation_is_kept_intact_and_never_written_by_the_voice_room() {
+    let directory = env::temp_dir().join(format!(
+        "study-coach-voice-shared-{}",
+        random_token().unwrap()
+    ));
+    private_directory(&directory).unwrap();
+    let tutor = json!({"id":"t1","kind":"tutor","started":5,"updated":9,"mode":"discuss","messages":[{"role":"user","content":"Hello"}]});
+    let shared = json!({"version":1,"next_id":3,"conversations":[
+        tutor,
+        {"id":"v2","kind":"voice","engine":"relay","started":6,"updated":7,"turns":[{"role":"user","text":"Hi","at":6}]}]});
+    fs::write(directory.join("conversations.json"), shared.to_string()).unwrap();
+    let mut app = App::load(
+        directory,
+        "127.0.0.1:4000".into(),
+        "grounded".into(),
+        "full".into(),
+    )
+    .unwrap();
+    // The voice room cannot add to, or take over, a conversation it does not own.
+    let (status, _) = call(
+        &mut app,
+        "POST",
+        "/api/voice/transcript",
+        Some(json!({"engine":"relay","conversation_id":"t1","turns":turns(2)})),
+    );
+    assert_eq!(status, 400);
+    let (status, saved) = call(
+        &mut app,
+        "POST",
+        "/api/voice/transcript",
+        Some(json!({"engine":"relay","conversation_id":"v2","turns":turns(1)})),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(saved["turns"], 2);
+    let (_, fresh) = call(
+        &mut app,
+        "POST",
+        "/api/voice/transcript",
+        Some(json!({"engine":"relay","turns":turns(1)})),
+    );
+    assert_eq!(fresh["conversation_id"], "v3");
+    let on_disk: Value = serde_json::from_str(
+        &fs::read_to_string(app.directory.join("conversations.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        on_disk["conversations"][0], tutor,
+        "the tutor's entry is rewritten exactly as it was"
+    );
+    let (_, list) = call(&mut app, "GET", "/api/conversations", None);
+    assert_eq!(list["conversations"].as_array().unwrap().len(), 3);
+    let (_, one) = call(&mut app, "GET", "/api/conversations/t1", None);
+    assert_eq!(one["conversation"], tutor);
+    let reloaded = reload(app);
+    assert_eq!(reloaded.conversations.data()[0], tutor);
+    finish(reloaded);
 }

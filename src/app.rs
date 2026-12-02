@@ -153,6 +153,7 @@ const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
         JS,
         include_bytes!("../web/voice-relay.js"),
     ),
+    ("/voice-past.js", JS, include_bytes!("../web/voice-past.js")),
     (
         "/voice-worklet.js",
         JS,
@@ -771,6 +772,13 @@ impl App {
             ("GET", "/api/models") => Response::json(200, self.models_body()),
             ("GET", "/api/usage") => Response::json(200, self.usage_body()),
             ("GET", "/api/voice/options") => Response::json(200, self.voice_options()),
+            ("GET", "/api/conversations") => Response::json(200, self.conversation_list()),
+            ("GET", path) if path.starts_with("/api/conversations/") => {
+                match self.conversation_get(&path["/api/conversations/".len()..]) {
+                    Ok(value) => Response::json(200, value),
+                    Err((status, message)) => Response::error(status, &message),
+                }
+            }
             ("GET", path) if path.starts_with("/guide-art/") => match guide::art(path) {
                 Some(svg) => Response {
                     status: 200,
@@ -883,6 +891,12 @@ impl App {
             }
             ("DELETE", path) if path.starts_with("/api/connections/") => {
                 match self.remove_connection(&path["/api/connections/".len()..]) {
+                    Ok(value) => Response::json(200, value),
+                    Err((status, message)) => Response::error(status, &message),
+                }
+            }
+            ("DELETE", path) if path.starts_with("/api/conversations/") => {
+                match self.conversation_delete(&path["/api/conversations/".len()..]) {
                     Ok(value) => Response::json(200, value),
                     Err((status, message)) => Response::error(status, &message),
                 }
