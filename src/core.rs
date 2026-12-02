@@ -87,7 +87,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     validate_generation(settings)
 }
 
-fn validate_generation(settings: &Settings) -> Result<(), String> {
+pub(crate) fn validate_generation(settings: &Settings) -> Result<(), String> {
     prompt_fingerprint_material(&settings.approach)?;
     if settings.model.trim().is_empty() || settings.model.len() > 256 {
         return Err("Model ID must contain between 1 and 256 bytes.".into());
@@ -178,7 +178,11 @@ pub(crate) fn validate_endpoint(endpoint: &str) -> Result<bool, String> {
     Ok(loopback)
 }
 
-fn build_payload(input: &str, notes: &Value, settings: &Settings) -> Result<Value, String> {
+pub(crate) fn build_payload(
+    input: &str,
+    notes: &Value,
+    settings: &Settings,
+) -> Result<Value, String> {
     let sources = notes
         .get("sources")
         .and_then(Value::as_array)
@@ -354,7 +358,11 @@ fn parse_model_json(text: &str) -> Option<Value> {
     parsed.is_object().then_some(parsed)
 }
 
-fn decode_completion(body: &[u8], elapsed_ms: f64, attempts: u32) -> Result<Completion, String> {
+pub(crate) fn decode_completion(
+    body: &[u8],
+    elapsed_ms: f64,
+    attempts: u32,
+) -> Result<Completion, String> {
     let response: Value = serde_json::from_slice(body)
         .map_err(|_| "Provider response was not valid JSON.".to_owned())?;
     let message = response
@@ -442,7 +450,7 @@ fn complete(
 
 /// Send a bounded conversation through the same provider validation, transport
 /// and retry path as the source-grounded study actions.
-pub(crate) fn converse(
+pub fn converse(
     messages: Value,
     settings: &Settings,
     custom: Option<(&str, &str)>,
