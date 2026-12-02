@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="scr" viewBox="0 0 1360 548" role="img" aria-labelledby="scr-title scr-desc">
   <title id="scr-title">How the Conductor routes one request</title>
-  <desc id="scr-desc">A request is classified, the ready models are gathered, and they are ranked with measured quality first. The best one is called at a pace the provider allows, its output is checked, usage is recorded and the answer is shown with the model's name. If a call hits a limit or fails, or the check fails, that model cools down and the next best one is tried.</desc>
+  <desc id="scr-desc">A request is classified, the ready models are gathered, and they are ranked with measured quality first. The best one is called at a pace the provider allows, its output is checked, usage is recorded and the answer is shown with the model's name. If a call fails or the check fails, the next best one is tried, and a limit rests that model until it resets.</desc>
   <style>
     .scr { --page:#f6f8f5; --panel:#ffffff; --ext:#f0f2ef; --ink:#17251f; --muted:#55665e; --rule:#b4c0b8; --accent:#1f7a5c; --accent-tint:#e0f0e8; }
     @media (prefers-color-scheme: dark) {
@@ -103,18 +103,19 @@
 
   <rect class="scr-focal" x="692" y="312" width="140" height="112" rx="6"/>
   <text class="scr-t" x="706" y="340">Next model</text>
-  <text class="scr-b" x="706" y="362">That model cools</text>
-  <text class="scr-b" x="706" y="378">down until its limit</text>
+  <text class="scr-b" x="706" y="362">A limit rests that</text>
+  <text class="scr-b" x="706" y="378">model until it</text>
   <text class="scr-b" x="706" y="394">resets. A banner</text>
   <text class="scr-b" x="706" y="410">says who took over</text>
 
   <!-- callouts -->
-  <text class="scr-n" x="36" y="344">Quality is measured on this PC with a short check-up,</text>
-  <text class="scr-n" x="36" y="361">then kept current from real results: checks passed,</text>
-  <text class="scr-n" x="36" y="378">speed and failures.</text>
-  <text class="scr-n" x="1020" y="344">Limits come from the provider's own headers</text>
-  <text class="scr-n" x="1020" y="361">and key status where they exist, and from</text>
-  <text class="scr-n" x="1020" y="378">counted usage where they do not.</text>
+  <text class="scr-n" x="36" y="344">Quality starts as an estimate from the model's name,</text>
+  <text class="scr-n" x="36" y="361">is replaced by a five-question check-up you can run,</text>
+  <text class="scr-n" x="36" y="378">then blended with how many real answers passed the check.</text>
+  <text class="scr-n" x="1020" y="344">Limits come from, in this order: the</text>
+  <text class="scr-n" x="1020" y="361">provider's own headers or key status,</text>
+  <text class="scr-n" x="1020" y="378">a limit seen when it refused, the</text>
+  <text class="scr-n" x="1020" y="395">documented limit, then counted use.</text>
 
   <!-- legend strip -->
   <line class="scr-rule" x1="24" y1="460" x2="1336" y2="460"/>

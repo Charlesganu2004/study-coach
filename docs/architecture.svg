@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="sca" viewBox="0 0 1360 872" role="img" aria-labelledby="sca-title sca-desc">
   <title id="sca-title">Study Coach 0.3 architecture</title>
-  <desc id="sca-desc">A browser workspace on this PC talks to a local Rust service. Inside the service, the study engine sends every request to the Conductor, which picks the best ready model with help from the meters. Models are free cloud tiers reached over HTTPS and models running on this PC. The voice desk issues a short-lived pass so the browser can exchange live audio directly with a voice service. Everything persistent stays in local files.</desc>
+  <desc id="sca-desc">A browser workspace on this PC talks to a local Rust service. Inside the service, the study engine sends every request to the Conductor, which picks the best ready model with help from the meters. Models are free cloud tiers reached over HTTPS and models running on this PC. The voice desk issues a short-lived pass so the browser can exchange live audio directly with Gemini Live, and sends dictation clips to Groq for speech to text. Everything persistent stays in local files.</desc>
   <style>
     .sca { --page:#f6f8f5; --panel:#ffffff; --group:#eef2ed; --store:#e6ebe5; --ext:#f0f2ef; --ink:#17251f; --muted:#55665e; --rule:#b4c0b8; --accent:#1f7a5c; --accent-tint:#e0f0e8; --link:#2457a6; }
     @media (prefers-color-scheme: dark) {
@@ -121,16 +121,16 @@
   <rect class="sca-box" x="848" y="368" width="176" height="112" rx="6"/>
   <text class="sca-t" x="864" y="396">Models on this PC</text>
   <text class="sca-b" x="864" y="418">Ollama, LM Studio,</text>
-  <text class="sca-b" x="864" y="435">llama.cpp, the browser's</text>
-  <text class="sca-b" x="864" y="452">built-in AI.</text>
+  <text class="sca-b" x="864" y="435">llama.cpp, Jan, GPT4All,</text>
+  <text class="sca-b" x="864" y="452">Docker Model Runner.</text>
   <text class="sca-m" x="864" y="469">Found automatically</text>
 
   <!-- free cloud tiers -->
   <rect class="sca-ext" x="1112" y="280" width="224" height="112" rx="6"/>
   <text class="sca-t" x="1128" y="308">Free cloud tiers</text>
-  <text class="sca-b" x="1128" y="330">Groq, Google Gemini,</text>
-  <text class="sca-b" x="1128" y="347">OpenRouter, NVIDIA and any</text>
-  <text class="sca-b" x="1128" y="364">OpenAI-compatible service</text>
+  <text class="sca-b" x="1128" y="330">Groq, Gemini, OpenRouter,</text>
+  <text class="sca-b" x="1128" y="347">NVIDIA, Cloudflare, Cohere,</text>
+  <text class="sca-b" x="1128" y="364">SambaNova, or one you add</text>
   <text class="sca-m" x="1128" y="381">Only the ones you connected</text>
   <text class="sca-n" x="1112" y="416">Switches on its own, but only among</text>
   <text class="sca-n" x="1112" y="433">your saved connections and this PC.</text>
@@ -139,12 +139,14 @@
   <rect class="sca-ext" x="1112" y="464" width="224" height="104" rx="6"/>
   <text class="sca-t" x="1128" y="492">Live voice service</text>
   <text class="sca-b" x="1128" y="514">Gemini Live (free tier)</text>
-  <text class="sca-b" x="1128" y="531">or OpenAI Realtime.</text>
+  <text class="sca-b" x="1128" y="531">and Groq speech to text.</text>
   <text class="sca-m" x="1128" y="548">Speech in, speech out</text>
   <text class="sca-n" x="1156" y="594">Audio flows straight between</text>
   <text class="sca-n" x="1156" y="611">the browser and the voice</text>
   <text class="sca-n" x="1156" y="628">service. Your key stays in</text>
-  <text class="sca-n" x="1156" y="645">the Rust service.</text>
+  <text class="sca-n" x="1156" y="645">the Rust service. Dictation</text>
+  <text class="sca-n" x="1156" y="662">clips pass through it to Groq</text>
+  <text class="sca-n" x="1156" y="679">and are deleted at once.</text>
 
   <!-- legend strip -->
   <line class="sca-rule" x1="24" y1="776" x2="1336" y2="776"/>
