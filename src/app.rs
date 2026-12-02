@@ -2,7 +2,18 @@
 //! receives only public state and a per-process CSRF token. Requests are serialized
 //! so changing credentials cannot race an in-flight provider request.
 
+#[cfg(test)]
+mod model_tests;
+mod models;
+mod refresh;
+
+use self::models::{merge_reports, Checked, Guard};
+use crate::conductor::{self, RouterState, ROUTER_FILE, USAGE_FILE};
 use crate::core::{self, Completion, Settings};
+use crate::engine::router::SystemClock;
+use crate::engine::transport;
+use crate::engine::types::Task;
+use crate::engine::usage::UsageLedger;
 use crate::retrieval;
 use crate::{connections, documents, guide, study, tutor};
 use serde_json::{json, Value};
@@ -88,6 +99,8 @@ struct App {
     quiz: Option<study::Quiz>,
     materials: Vec<Value>,
     progress: Vec<Value>,
+    router: RouterState,
+    usage: UsageLedger,
 }
 
 #[derive(Debug)]
@@ -435,6 +448,19 @@ fn default_directory() -> Result<PathBuf, String> {
     Err("Provide --data-dir on this operating system.".into())
 }
 
+/// The text of `usage.json` or `router.json`, or `None` when the file does not exist yet.
+fn load_engine_text(directory: &Path, name: &str) -> Result<Option<String>, String> {
+    let path = directory.join(name);
+    if !path.exists() {
+        return Ok(None);
+    }
+    load_text(&path, conductor::MAX_FILE_BYTES as u64)
+        .map(Some)
+        .map_err(|error| {
+            format!("{name} cannot be used. {error} Move {name} out of the data folder to start fresh, then open Study Coach again.")
+        })
+}
+
 fn validate_sources(notes: &Value) -> Result<(), String> {
     let sources = notes["sources"]
         .as_array()
@@ -537,6 +563,14 @@ impl App {
         };
         let materials = read_entries("materials.json")?;
         let progress = read_entries("progress.json")?;
+        let usage = match load_engine_text(&directory, USAGE_FILE)? {
+            Some(text) => UsageLedger::from_json(&text)?,
+            None => UsageLedger::new(),
+        };
+        let router = match load_engine_text(&directory, ROUTER_FILE)? {
+            Some(text) => RouterState::from_json(&text)?,
+            None => RouterState::new(),
+        };
         let preferences: Value = if saved_settings.exists() {
             serde_json::from_str(&load_text(&saved_settings, 4096)?)
                 .map_err(|_| "Saved app settings are invalid JSON.")?
@@ -586,6 +620,8 @@ impl App {
             quiz: None,
             materials,
             progress,
+            router,
+            usage,
         })
     }
 
@@ -644,6 +680,8 @@ impl App {
             ("GET", "/api/history") => Response::json(200, json!({"entries":self.history})),
             ("GET", "/api/materials") => Response::json(200, json!({"entries":self.materials})),
             ("GET", "/api/progress") => Response::json(200, self.progress_state()),
+            ("GET", "/api/models") => Response::json(200, self.models_body()),
+            ("GET", "/api/usage") => Response::json(200, self.usage_body()),
             ("GET", path) if path.starts_with("/guide-art/") => match guide::art(path) {
                 Some(svg) => Response {
                     status: 200,
@@ -669,6 +707,10 @@ impl App {
                     "/api/sources/import",
                     "/api/materials",
                     "/api/export/docx",
+                    "/api/models/refresh",
+                    "/api/models/preferences",
+                    "/api/models/checkup",
+                    "/api/context",
                 ]
                 .contains(&path) =>
             {
@@ -697,6 +739,10 @@ impl App {
                     "/api/import" => self.import_document(&body),
                     "/api/sources/import" => self.import_sources(&body),
                     "/api/materials" => self.create_material(&body),
+                    "/api/models/refresh" => self.refresh_models(&transport::send),
+                    "/api/models/preferences" => self.save_model_preferences(&body),
+                    "/api/models/checkup" => self.checkup_model(&body),
+                    "/api/context" => self.context_estimate(&body),
                     "/api/export/docx" => {
                         if self.contains_secret(&body.to_string()) {
                             return Response::error(
@@ -787,8 +833,8 @@ impl App {
         Ok(self.state())
     }
 
-    fn tutor_chat(&self, body: &Value) -> Result<Value, (u16, String)> {
-        let ids = self.active_chat_profiles();
+    fn tutor_chat(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+        let ids = self.active_chat_profiles().to_vec();
         if body
             .get("profiles")
             .is_some_and(|snapshot| snapshot != &json!(ids))
@@ -798,52 +844,105 @@ impl App {
                 "The active tutor group changed. Refresh your connections and send again.".into(),
             ));
         }
-        let conversations = tutor::messages(body, ids, |text| self.contains_secret(text))?;
-        let replies = std::thread::scope(|scope| {
-            let mut calls = Vec::with_capacity(ids.len());
-            for (id, messages) in ids.iter().zip(conversations) {
-                let profile = self.profile(id)?;
-                let settings = self.model_settings(profile);
-                let connection = self.connections.credentials(id);
-                let description =
-                    json!({"profile":id,"name":profile["name"],"model":settings.model});
-                calls.push((
-                    description,
-                    scope.spawn(move || {
-                        core::converse(messages, &settings, connection)
-                            .map(|completion| completion.text)
-                    }),
+        let conversations = tutor::messages(body, &ids, |text| self.contains_secret(text))?;
+        let pool = self.model_pool();
+        let (temperature, max_tokens, timeout_seconds) = self.call_numbers();
+        let now = conductor::unix_now();
+        self.router.cooldowns.expire(now);
+        let mut jobs = Vec::with_capacity(ids.len());
+        for (id, messages) in ids.iter().zip(&conversations) {
+            let profile = self.profile(id)?;
+            let description = json!({"profile":id,"name":profile["name"],"model":profile["model"]});
+            // Each selected model answers for itself: the plan holds that model only.
+            let own = pool.only(id);
+            let call = conductor::Call {
+                task: Task::TutorChat,
+                messages,
+                strict_json: false,
+                pin: Some(id.as_str()),
+                temperature,
+                max_tokens,
+                timeout_seconds,
+            };
+            let prepared = conductor::prepare(&self.router, &self.usage, &own, &call, now);
+            jobs.push((description, call, prepared));
+        }
+        let guard = Guard {
+            keys: &self.keys,
+            connections: &self.connections,
+        };
+        let check = |completion: &Completion| -> Result<Checked<String>, String> {
+            let text = &completion.text;
+            if guard.contains_secret(text) {
+                return Ok(Checked::Declined(
+                    "This tutor response contained a saved credential and was suppressed.".into(),
                 ));
             }
-            let mut replies = Vec::with_capacity(calls.len());
-            for (mut reply, worker) in calls {
-                let result = worker
-                    .join()
-                    .unwrap_or_else(|_| Err("The tutor request was interrupted.".into()));
-                match result {
-                    Ok(text) if self.contains_secret(&text) => {
-                        reply["error"] = json!(
-                            "This tutor response contained a saved credential and was suppressed."
-                        )
-                    }
-                    Ok(text) if text.trim().is_empty() => {
-                        reply["error"] =
-                            json!("The model returned an empty reply. Try a shorter question.")
-                    }
-                    Ok(text) if text.len() > tutor::MAX_REPLY => {
-                        reply["error"] =
-                            json!("The response was too long. Ask for a shorter explanation.")
-                    }
-                    Ok(text) => reply["content"] = json!(text.trim()),
-                    Err(error) if self.contains_secret(&error) => {
-                        reply["error"] = json!("Provider request failed.")
-                    }
-                    Err(error) => reply["error"] = json!(error),
-                }
-                replies.push(reply);
+            if text.trim().is_empty() {
+                return Ok(Checked::Declined(
+                    "The model returned an empty reply. Try a shorter question.".into(),
+                ));
             }
-            Ok::<_, (u16, String)>(replies)
-        })?;
+            if text.len() > tutor::MAX_REPLY {
+                return Ok(Checked::Declined(
+                    "The response was too long. Ask for a shorter explanation.".into(),
+                ));
+            }
+            Ok(Checked::Done(text.trim().to_owned()))
+        };
+        let key_of = models::key_lookup(&self.keys, &self.connections, &pool.keys);
+        let pacer = self.router.pacer.clone();
+        let cooldowns = &self.router.cooldowns;
+        let finished = std::thread::scope(|scope| {
+            let workers: Vec<_> = jobs
+                .iter()
+                .map(|(_, call, prepared)| {
+                    let mut pacer = pacer.clone();
+                    let (check, key_of) = (&check, &key_of);
+                    scope.spawn(move || {
+                        conductor::execute(
+                            prepared,
+                            cooldowns,
+                            &mut pacer,
+                            &SystemClock,
+                            &transport::send,
+                            key_of,
+                            call,
+                            check,
+                        )
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join())
+                .collect::<Vec<_>>()
+        });
+        let mut replies = Vec::with_capacity(jobs.len());
+        for ((mut reply, _, _), outcome) in jobs.into_iter().zip(finished) {
+            let Ok(executed) = outcome else {
+                reply["error"] = json!("The tutor request was interrupted.");
+                replies.push(reply);
+                continue;
+            };
+            executed.commit(&mut self.router, &mut self.usage, conductor::unix_now());
+            for event in &executed.result.events {
+                self.router
+                    .pacer
+                    .record_call(&event.model_id, event.at.saturating_mul(1000));
+            }
+            let report = executed.result.report.map(|report| report.to_json());
+            match executed.result.value {
+                Ok(Checked::Done(text)) => reply["content"] = json!(text),
+                Ok(Checked::Declined(message)) => reply["error"] = json!(message),
+                Err(sentence) => reply["error"] = json!(sentence),
+            }
+            if let Some(route) = report {
+                reply["route"] = route;
+            }
+            replies.push(reply);
+        }
+        self.save_engine().map_err(|error| (500, error))?;
         Ok(json!({"replies":replies}))
     }
 
@@ -1003,14 +1102,29 @@ impl App {
         } else {
             self.sources.clone()
         };
-        let (completion, settings) = self.model_request(question, &context, profile_id)?;
-        let provider = &settings.provider;
-        let output =
-            checked_output(&completion, &context, &self.keys).map_err(|error| (502, error))?;
+        let messages = self.grounded_messages(question, &context)?;
+        let pool = self.model_pool();
+        let pin = self.pin_for(body, Task::Answer, &pool)?;
+        let (checked, report) = self.route(
+            Task::Answer,
+            &messages,
+            true,
+            pin.as_deref(),
+            &|completion: &Completion, guard: &Guard<'_>| {
+                guard.leak_error(completion)?;
+                checked_output(completion, &context, guard.keys).map(Checked::Done)
+            },
+        )?;
+        let output = match checked {
+            Checked::Done(output) => output,
+            Checked::Declined(message) => return Err((502, message)),
+        };
+        let latency_ms = report.attempts.last().map_or(0.0, |attempt| attempt.ms);
+        let provider = self.provider_word(&report.model_id);
         let identifier = random_token().map_err(|error| (500, error))?;
         let entry = json!({"id":format!("{}-{}",now(),&identifier[..16]),"question":question,
-            "output":output,"profile":profile_id,"model":settings.model,"provider":provider,
-            "latency_ms":completion.latency_ms,"created_at_unix":now(),"approach":self.approach,
+            "output":output,"profile":report.model_id,"model":report.model,"provider":provider,
+            "latency_ms":latency_ms,"created_at_unix":now(),"approach":self.approach,
             "context_mode":self.context_mode});
         let mut history = self.history.clone();
         history.push(entry);
@@ -1025,10 +1139,10 @@ impl App {
         .map_err(|error| (500, error))?;
         self.history = history;
         Ok(
-            json!({"output":output,"latency_ms":completion.latency_ms,"model":settings.model,
-            "provider":provider,"profile":profile_id,"approach":self.approach,"input_tokens":completion.input_tokens,
-            "output_tokens":completion.output_tokens,"attempts":completion.attempts,
-            "context_mode":self.context_mode}),
+            json!({"output":output,"latency_ms":latency_ms,"model":report.model,
+            "provider":provider,"profile":report.model_id,"approach":self.approach,"input_tokens":report.usage.input,
+            "output_tokens":report.usage.output,"attempts":report.attempts.len(),
+            "context_mode":self.context_mode,"route":report.to_json()}),
         )
     }
 }
@@ -1120,6 +1234,7 @@ impl App {
             .remove(&self.directory, id)
             .map_err(|error| (400, error))?;
         self.refresh_profiles();
+        self.forget_model(id)?;
         Ok(self.state())
     }
 
@@ -1130,49 +1245,6 @@ impl App {
             .iter()
             .find(|profile| profile["id"] == profile_id)
             .ok_or((400, "Choose an available model in Connections.".into()))
-    }
-
-    fn model_settings(&self, profile: &Value) -> Settings {
-        Settings {
-            provider: profile["provider"].as_str().unwrap_or("").into(),
-            model: profile["model"].as_str().unwrap_or("").into(),
-            temperature: self.settings["temperature"].as_f64().unwrap_or(0.2),
-            max_tokens: self.settings["max_tokens"].as_u64().unwrap_or(2048),
-            timeout_seconds: self.settings["timeout_seconds"].as_u64().unwrap_or(90),
-            retries: self.settings["retries"].as_u64().unwrap_or(0) as u32,
-            approach: self.approach.clone(),
-        }
-    }
-
-    fn model_request(
-        &self,
-        input: &str,
-        notes: &Value,
-        profile_id: &str,
-    ) -> Result<(Completion, Settings), (u16, String)> {
-        let settings = self.model_settings(self.profile(profile_id)?);
-        let completion = if settings.provider == "openai-compatible" {
-            let (endpoint, key) = self.connections.credentials(profile_id).ok_or((
-                400,
-                "This connection is unavailable. Choose another model.".into(),
-            ))?;
-            core::answer_with_connection(input, notes, &settings, endpoint, key)
-        } else {
-            core::answer(input, notes, &settings)
-        }
-        .map_err(|error| (502, error))?;
-        if self.contains_secret(&completion.text)
-            || completion
-                .parsed
-                .as_ref()
-                .is_some_and(|output| self.contains_secret(&output.to_string()))
-        {
-            return Err((
-                502,
-                "The provider response contained a local credential and was suppressed.".into(),
-            ));
-        }
-        Ok((completion, settings))
     }
 
     fn study_topic(&self, body: &Value) -> Result<String, (u16, String)> {
@@ -1258,12 +1330,11 @@ impl App {
         if instructions.len() > 1000 {
             return Err((400, "Keep format instructions within 1,000 bytes.".into()));
         }
-        let profile = body["profile"]
-            .as_str()
-            .unwrap_or(&self.selected_profile)
-            .to_owned();
+        let pool = self.model_pool();
+        let pin = self.pin_for(body, Task::QuizGenerate, &pool)?;
         let id = random_token().map_err(|error| (500, error))?;
         let mut quiz: Option<study::Quiz> = None;
+        let mut reports = Vec::new();
         let mut remaining = count;
         while remaining > 0 {
             let batch = remaining.min(5);
@@ -1279,27 +1350,50 @@ impl App {
                     previous.public()["questions"]
                 ));
             }
-            let (completion, _) = self.model_request(&prompt, &sources, &profile)?;
-            let output =
-                checked_output(&completion, &sources, &self.keys).map_err(|error| (502, error))?;
-            let generated = study::Quiz::from_output(
-                id.clone(),
-                topic.clone(),
-                profile.clone(),
-                sources.clone(),
-                &output,
-                batch,
-            )
-            .map_err(|error| (502, error))?;
-            if kind != "custom"
-                && generated.public()["questions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|question| question["type"] != kind)
-            {
-                return Err((502,"The model did not follow the requested question format. Try again or choose another model.".into()));
-            }
+            let messages = self.grounded_messages(&prompt, &sources)?;
+            let (checked, report) = self.route(
+                Task::QuizGenerate,
+                &messages,
+                true,
+                pin.as_deref(),
+                &|completion: &Completion, guard: &Guard<'_>| {
+                    guard.leak_error(completion)?;
+                    let output = checked_output(completion, &sources, guard.keys)?;
+                    if output["status"] != "answer" {
+                        return Ok(Checked::Declined(declined_message(&output)));
+                    }
+                    let generated = study::Quiz::from_output(
+                        id.clone(),
+                        topic.clone(),
+                        String::new(),
+                        sources.clone(),
+                        &output,
+                        batch,
+                    )?;
+                    if kind != "custom"
+                        && generated.public()["questions"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|question| question["type"] != kind)
+                    {
+                        return Err(
+                            "The model did not follow the requested question format.".into()
+                        );
+                    }
+                    if let Some(previous) = &quiz {
+                        previous.clone().append(generated.clone())?;
+                    }
+                    Ok(Checked::Done(generated))
+                },
+            )?;
+            let mut generated = match checked {
+                Checked::Done(generated) => generated,
+                Checked::Declined(message) => return Err((502, message)),
+            };
+            // Grading later asks this model first, so one model marks the whole quiz.
+            generated.profile = report.model_id.clone();
+            reports.push(report);
             if let Some(previous) = &mut quiz {
                 previous.append(generated).map_err(|error| (502, error))?;
             } else {
@@ -1309,6 +1403,9 @@ impl App {
         }
         let quiz = quiz.unwrap();
         let mut result = quiz.public();
+        if let Some(report) = merge_reports(reports) {
+            result["route"] = report.to_json();
+        }
         result["source_ids"] = json!(sources["sources"]
             .as_array()
             .unwrap()
@@ -1332,6 +1429,7 @@ impl App {
         if let Some(prior) = quiz.prior(question_id).map_err(|error| (400, error))? {
             return Ok(prior);
         }
+        let mut route_report = None;
         let (verdict, feedback) = if reveal {
             (
                 "incorrect".to_owned(),
@@ -1365,23 +1463,57 @@ impl App {
                 let prompt = quiz
                     .grading_prompt(question_id, answer)
                     .map_err(|error| (400, error))?;
-                let (completion, _) = self.model_request(&prompt, &quiz.sources, &quiz.profile)?;
-                let output = checked_output(&completion, &quiz.sources, &self.keys)
-                    .map_err(|error| (502, error))?;
-                let assessment = study::structured(&output).map_err(|error| (502, error))?;
-                let verdict = assessment["verdict"].as_str().unwrap_or("").to_owned();
-                let feedback = assessment["feedback"].as_str().unwrap_or("").to_owned();
-                (verdict, feedback)
+                let sources = quiz.sources.clone();
+                let quiz_model = quiz.profile.clone();
+                let messages = self.grounded_messages(&prompt, &sources)?;
+                let pool = self.model_pool();
+                // One model marks the whole quiz where it can; it may still be replaced.
+                let pin = if body.get("profile").is_some() {
+                    self.pin_for(body, Task::QuizGrade, &pool)?
+                } else {
+                    Some(quiz_model)
+                };
+                let (checked, report) = self.route(
+                    Task::QuizGrade,
+                    &messages,
+                    true,
+                    pin.as_deref(),
+                    &|completion: &Completion, guard: &Guard<'_>| {
+                        guard.leak_error(completion)?;
+                        let output = checked_output(completion, &sources, guard.keys)?;
+                        if output["status"] != "answer" {
+                            return Ok(Checked::Declined(declined_message(&output)));
+                        }
+                        let assessment = study::structured(&output)?;
+                        let verdict = assessment["verdict"].as_str().unwrap_or("").to_owned();
+                        let feedback = assessment["feedback"].as_str().unwrap_or("").to_owned();
+                        if !["correct", "close", "incorrect"].contains(&verdict.as_str())
+                            || feedback.trim().is_empty()
+                            || feedback.len() > 2000
+                        {
+                            return Err("The model returned an invalid assessment.".into());
+                        }
+                        Ok(Checked::Done((verdict, feedback)))
+                    },
+                )?;
+                route_report = Some(report);
+                match checked {
+                    Checked::Done(assessment) => assessment,
+                    Checked::Declined(message) => return Err((502, message)),
+                }
             }
         };
         // Persist the review result before committing the in-memory terminal state.
         let mut next = self.quiz.clone().unwrap();
-        let response = if reveal {
+        let mut response = if reveal {
             next.reveal(question_id)
         } else {
             next.grade(question_id, &verdict, &feedback)
         }
         .map_err(|error| (502, error))?;
+        if let Some(report) = route_report {
+            response["route"] = report.to_json();
+        }
         let public = next.public();
         let question = public["questions"]
             .as_array()
@@ -1446,12 +1578,28 @@ impl App {
         if kind == "memory" {
             prompt.push_str(" Create original mnemonic/acronym and/or short original song lyrics according to the requested style. Include a section mapping every letter or lyric to the exact source fact, plus a section explaining how to practice recall. Keep course facts accurate. This is text, not generated audio.");
         }
-        let profile = body["profile"].as_str().unwrap_or(&self.selected_profile);
-        let (completion, _) = self.model_request(&prompt, &sources, profile)?;
-        let output =
-            checked_output(&completion, &sources, &self.keys).map_err(|error| (502, error))?;
         let id = random_token().map_err(|error| (500, error))?;
-        let mut material = study::material(&id, kind, &output).map_err(|error| (502, error))?;
+        let messages = self.grounded_messages(&prompt, &sources)?;
+        let pool = self.model_pool();
+        let pin = self.pin_for(body, Task::Material, &pool)?;
+        let (checked, report) = self.route(
+            Task::Material,
+            &messages,
+            true,
+            pin.as_deref(),
+            &|completion: &Completion, guard: &Guard<'_>| {
+                guard.leak_error(completion)?;
+                let output = checked_output(completion, &sources, guard.keys)?;
+                if output["status"] != "answer" {
+                    return Ok(Checked::Declined(declined_message(&output)));
+                }
+                study::material(&id, kind, &output).map(Checked::Done)
+            },
+        )?;
+        let mut material = match checked {
+            Checked::Done(material) => material,
+            Checked::Declined(message) => return Err((502, message)),
+        };
         material["created_at_unix"] = json!(now());
         material["style"] = json!(style);
         material["document_type"] = json!(document_type);
@@ -1482,7 +1630,9 @@ impl App {
         )
         .map_err(|error| (500, error))?;
         self.materials = library;
-        Ok(material)
+        let mut response = material;
+        response["route"] = report.to_json();
+        Ok(response)
     }
 
     fn remove_material(&mut self, id: &str) -> Result<Value, (u16, String)> {
@@ -1551,6 +1701,15 @@ impl App {
         self.sources = next;
         Ok(self.state())
     }
+}
+
+/// What a model said when it correctly declined to answer, for example because the notes
+/// do not cover the topic.
+fn declined_message(output: &Value) -> String {
+    output["answer"]
+        .as_str()
+        .unwrap_or("The notes do not support this topic.")
+        .to_owned()
 }
 
 fn checked_output(completion: &Completion, notes: &Value, keys: &Keys) -> Result<Value, String> {
@@ -1933,6 +2092,8 @@ mod tests {
             quiz: None,
             materials: Vec::new(),
             progress: Vec::new(),
+            router: RouterState::new(),
+            usage: UsageLedger::new(),
         }
     }
 
