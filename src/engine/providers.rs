@@ -46,11 +46,21 @@ pub struct ProviderInfo {
     pub free_allowance: &'static str,
     /// One plain sentence on what the provider does with what you send.
     pub data_use: &'static str,
-    /// A model that works on the provider's free tier, filled in so a learner never has to
-    /// look up a model name.
-    pub starter_model: &'static str,
+    /// A model name to start with, only for a provider that has no model list address, so
+    /// a learner never has to look one up. A provider with a list gets its best model
+    /// from the live list instead.
+    pub starter_model: Option<&'static str>,
 }
 
+// Starter names are kept only for the three providers whose model list address is not
+// verified. Checked 2026-12-02 against the research reports:
+// - Cloudflare: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` is on Cloudflare's own model
+//   page and in its JSON-mode list (free-tiers-b.md, section 2).
+// - SambaNova: `gpt-oss-120b` is one of the two models its free tier names
+//   (free-tiers-b.md, section 4).
+// - Cohere: the trial-limit table names Command R+ (free-tiers-b.md, section 6); the
+//   report could not confirm the exact id string, so a refused name is reported as a
+//   missing model, never as a wrong key.
 static OFFERED: [ProviderInfo; 8] = [
     ProviderInfo {
         kind: ProviderKind::Groq,
@@ -60,7 +70,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::No,
         free_allowance: "Free with no card; your exact limits are shown in your Groq account and are at most about 30 requests a minute and 1,000 a day.",
         data_use: "Groq does not keep what you send by default, though it may log it for up to 30 days; whether free-plan text is used for training is not stated.",
-        starter_model: "llama-3.3-70b-versatile",
+        starter_model: None,
     },
     ProviderInfo {
         kind: ProviderKind::Gemini,
@@ -70,7 +80,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::No,
         free_allowance: "Free with no card for several models; Google does not publish the numbers, your limits are shown in AI Studio and reset at midnight Pacific time.",
         data_use: "On the free tier Google may use what you send to improve its products and people may read it, so keep private or sensitive notes out.",
-        starter_model: "gemini-2.5-flash",
+        starter_model: None,
     },
     ProviderInfo {
         kind: ProviderKind::OpenRouter,
@@ -80,7 +90,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "Free models only (their names end in :free): 20 requests a minute and 50 a day, with more each day once you have bought credit.",
         data_use: "What happens to your text depends on the company that runs each free model; your OpenRouter privacy settings decide which companies can be used.",
-        starter_model: "openrouter/free",
+        starter_model: None,
     },
     ProviderInfo {
         kind: ProviderKind::Nvidia,
@@ -90,7 +100,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "A free trial meant for prototyping; users report about 40 requests a minute, and NVIDIA does not publish limits.",
         data_use: "NVIDIA's trial terms apply; how it handles what you send could not be confirmed, so keep private notes out.",
-        starter_model: "meta/llama-3.3-70b-instruct",
+        starter_model: None,
     },
     ProviderInfo {
         kind: ProviderKind::Cloudflare,
@@ -100,7 +110,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "10,000 Neurons a day free (Cloudflare's unit of work), reset at midnight UTC, and up to 300 requests a minute; you also need your Cloudflare account ID.",
         data_use: "Cloudflare says it does not train on what you send and does not keep it after the answer in normal use.",
-        starter_model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        starter_model: Some("@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     },
     ProviderInfo {
         kind: ProviderKind::SambaNova,
@@ -110,7 +120,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "Without a payment method, two models get 20 requests and 200,000 tokens a day; the models are previews and can disappear at short notice.",
         data_use: "SambaNova's data policy could not be confirmed, so keep private notes out.",
-        starter_model: "Meta-Llama-3.3-70B-Instruct",
+        starter_model: Some("gpt-oss-120b"),
     },
     ProviderInfo {
         kind: ProviderKind::Cohere,
@@ -120,7 +130,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::NotStated,
         free_allowance: "A trial key allows 1,000 calls a month and 20 requests a minute.",
         data_use: "Cohere's data policy for trial keys could not be confirmed, so keep private notes out.",
-        starter_model: "command-r-plus",
+        starter_model: Some("command-r-plus"),
     },
     ProviderInfo {
         kind: ProviderKind::OpenAi,
@@ -130,7 +140,7 @@ static OFFERED: [ProviderInfo; 8] = [
         card: CardNeed::Yes,
         free_allowance: "There is no free allowance: you add credit and pay for what you use.",
         data_use: "OpenAI's own data terms apply to what you send; read them before sending private notes.",
-        starter_model: "gpt-4o-mini",
+        starter_model: None,
     },
 ];
 
@@ -163,6 +173,12 @@ impl ProviderInfo {
                 self.label
             )),
         }
+    }
+
+    /// Whether the provider has a model list address, so a key can be checked and a model
+    /// chosen without naming one.
+    pub fn has_model_list(&self) -> bool {
+        models_url(self.chat_endpoint).is_some()
     }
 
     /// The row as the entry of `providers` in `GET /api/models`: the words a learner reads
@@ -1215,11 +1231,83 @@ mod tests {
     }
 
     #[test]
-    fn every_offered_provider_has_a_starter_model() {
+    fn only_a_provider_without_a_model_list_keeps_a_starter_model() {
         for info in offered_providers() {
-            assert!(!info.starter_model.is_empty(), "{}", info.label);
-            assert_eq!(info.catalog_json()["starter_model"], info.starter_model);
+            assert_eq!(
+                info.starter_model.is_some(),
+                !info.has_model_list(),
+                "{}",
+                info.label
+            );
+            assert_eq!(
+                info.catalog_json()["starter_model"],
+                json!(info.starter_model)
+            );
         }
+        let without_list: Vec<&str> = offered_providers()
+            .iter()
+            .filter(|info| !info.has_model_list())
+            .map(|info| info.label)
+            .collect();
+        assert_eq!(
+            without_list,
+            ["Cloudflare Workers AI", "SambaNova", "Cohere"]
+        );
+    }
+
+    /// Model names the research reports mark retired, shut down or re-routed, each with the
+    /// report and section that says so. None may be a starter or a suggested model.
+    const RETIRED_MODELS: [(&str, &str); 26] = [
+        ("llama-3.3-70b-versatile", "free-tiers-a.md section 1: Groq shut down 2026-08-16"),
+        ("llama-3.1-8b-instant", "free-tiers-a.md section 1: Groq shut down 2026-08-16"),
+        ("meta-llama/llama-guard-4-12b", "free-tiers-a.md section 1: Groq shut down 2026-03-05"),
+        ("meta-llama/llama-4-maverick-17b-128e-instruct", "free-tiers-a.md section 1: Groq shut down 2026-03-09"),
+        ("moonshotai/kimi-k2-instruct-0905", "free-tiers-a.md section 1: Groq shut down 2026-04-15"),
+        ("qwen/qwen3-32b", "free-tiers-a.md section 1: Groq shut down 2026-07-17"),
+        ("meta-llama/llama-4-scout-17b-16e-instruct", "free-tiers-a.md section 1: Groq shut down 2026-07-17"),
+        ("qwen/qwen3.6-27b", "free-tiers-a.md section 1: Groq shut down 2026-09-14"),
+        ("groq/compound", "free-tiers-a.md section 1: Groq shut down 2026-09-21"),
+        ("groq/compound-mini", "free-tiers-a.md section 1: Groq shut down 2026-09-21"),
+        ("gemini-2.5-flash", "free-tiers-a.md section 4: Gemini shutdown 2026-12-01, routes to gemini-3.5-flash-lite"),
+        ("gemini-2.5-pro", "free-tiers-a.md section 4: Gemini re-routed to gemini-3.8-flash from 2026-12-01"),
+        ("gemini-3.7-flash", "free-tiers-a.md section 4: Gemini no longer available"),
+        ("gemini-3.5-flash", "free-tiers-a.md section 4: Gemini no longer available"),
+        ("gemini-3-pro-preview", "free-tiers-a.md section 4: Gemini shut down 2026-03-09"),
+        ("gemini-2.0-flash", "free-tiers-b.md, Changes during 2026: roundup says shut down 2026-06-01"),
+        ("qwen-3-32b", "free-tiers-a.md section 5: Cerebras deprecated 2026-02-16"),
+        ("llama-3.3-70b", "free-tiers-a.md section 5: Cerebras deprecated 2026-02-16"),
+        ("llama3.1-8b", "free-tiers-a.md section 5: Cerebras deprecated 2026-05-27"),
+        ("qwen-3-235b-a22b-instruct-2507", "free-tiers-a.md section 5: Cerebras deprecated 2026-05-27"),
+        ("zai-glm-4.7", "free-tiers-a.md section 5: Cerebras deprecated 2026-08-17"),
+        ("gemma-4-31b", "free-tiers-a.md section 5: Cerebras removed 2026-09-03"),
+        ("mistral-small-2506", "free-tiers-a.md section 6: Mistral retired 2026-07-31"),
+        ("open-mistral-nemo", "free-tiers-a.md section 6: Mistral retired 2026-07-31"),
+        ("mistral-large-2411", "free-tiers-a.md section 6: Mistral retired 2026-05-31"),
+        ("Meta-Llama-3.3-70B-Instruct", "free-tiers-b.md section 4: not one of SambaNova's two free-tier models"),
+    ];
+
+    #[test]
+    fn no_starter_or_suggested_model_is_one_the_research_marks_retired() {
+        let mut names: Vec<String> = GEMINI_FREE_MODELS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        for info in offered_providers() {
+            let from_catalog = info.catalog_json()["starter_model"]
+                .as_str()
+                .map(str::to_owned);
+            assert_eq!(from_catalog.as_deref(), info.starter_model);
+            names.extend(info.starter_model.map(str::to_owned));
+        }
+        for name in &names {
+            for (retired, report) in RETIRED_MODELS {
+                assert!(
+                    !name.eq_ignore_ascii_case(retired),
+                    "{name} is retired: {report}"
+                );
+            }
+        }
+        assert!(names.len() >= 10, "{names:?}");
     }
 
     #[test]

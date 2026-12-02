@@ -400,8 +400,7 @@ function safeLink(url) {
 }
 
 function starterModel(provider) {
-  const bundled = app.state?.profiles?.find(profile => profile.provider === provider.id && !String(profile.id).startsWith('custom-'));
-  if (bundled?.model) return bundled.model;
+  // Only a provider with no list of its own has a name filled in; the others get the best model from their live list.
   return provider.starter_model || '';
 }
 
@@ -452,7 +451,7 @@ function chooseProvider(provider) {
 
 function updateWizardButton() {
   const needsAccount = !$('wizard-account-field').hidden;
-  $('wizard-find').disabled = wizard.busy || !wizard.provider || !$('wizard-key').value.trim() || !$('wizard-model').value.trim() || (needsAccount && !$('wizard-account').value.trim());
+  $('wizard-find').disabled = wizard.busy || !wizard.provider || !$('wizard-key').value.trim() || (needsAccount && !$('wizard-account').value.trim());
 }
 
 async function findMyModels(event) {
@@ -460,7 +459,7 @@ async function findMyModels(event) {
   const provider = wizard.provider;
   if (!provider || wizard.busy) return;
   const key = $('wizard-key').value.trim();
-  const model = $('wizard-model').value.trim();
+  const typed = $('wizard-model').value.trim();
   let endpoint = String(provider.endpoint || '');
   if (endpoint.includes('{account_id}')) {
     const account = $('wizard-account').value.trim();
@@ -474,13 +473,14 @@ async function findMyModels(event) {
   message('wizard-message', '');
   try {
     // Ask the service once with this key before anything is saved, so a typo is caught here.
-    const test = await api('/api/connections/test', { method: 'POST', body: JSON.stringify({ provider: provider.id, model, endpoint, api_key: key }) });
+    const test = await api('/api/connections/test', { method: 'POST', body: JSON.stringify({ provider: provider.id, endpoint, api_key: key, ...(typed ? { model: typed } : {}) }) });
     if (!test.ok) {
       message('wizard-message', test.message, true);
       if (test.reason === 'model') { $('wizard-model-choice').open = true; $('wizard-model').focus(); }
       else if (test.reason === 'key') $('wizard-key').focus();
       return;
     }
+    const model = test.model;
     const known = (app.state?.providers || []).some(item => item.id === provider.id && item.id !== 'custom');
     const state = await api('/api/connections', { method: 'POST', body: JSON.stringify({ provider: known ? provider.id : 'custom', name: `${provider.label} · ${model}`.slice(0, 80), model, endpoint, api_key: key }) });
     $('wizard-key').value = '';

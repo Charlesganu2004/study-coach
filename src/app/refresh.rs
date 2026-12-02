@@ -7,7 +7,7 @@ use crate::conductor::{
     self, unix_now, Call, Discovered, KeySource, Via, MAX_DISCOVERED, MAX_DISCOVERED_PER_PROVIDER,
 };
 use crate::engine::discovery::{self, Fetch};
-use crate::engine::providers;
+use crate::engine::providers::{self, ListedModel};
 use crate::engine::quality::estimate_score;
 use crate::engine::router::SystemClock;
 use crate::engine::transport::{self, Request};
@@ -49,6 +49,129 @@ fn found_id(kind: ProviderKind, model: &str) -> Option<String> {
 
 fn free_on_openrouter(kind: ProviderKind, model: &str) -> bool {
     kind == ProviderKind::OpenRouter && (model.ends_with(":free") || model == "openrouter/free")
+}
+
+/// Words in a model id that mark one a chat cannot use: images, speech, search tools and
+/// the oldest completion models. Only a provider that lists everything it sells needs this.
+const NOT_FOR_CHAT: [&str; 8] = [
+    "image", "audio", "realtime", "dall-e", "davinci", "babbage", "search", "instruct",
+];
+
+/// The model a new connection starts with: the highest quality estimate among the listed
+/// models the app is allowed to add for that provider.
+pub(super) fn best_free_model(kind: ProviderKind, models: &[ListedModel]) -> Option<String> {
+    models
+        .iter()
+        .filter(|model| {
+            providers::free_to_add(kind, &model.id)
+                && !NOT_FOR_CHAT.iter().any(|part| model.id.contains(part))
+        })
+        .max_by(|a, b| {
+            estimate_score(&a.id)
+                .total_cmp(&estimate_score(&b.id))
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .map(|model| model.id.clone())
+}
+
+/// What one probe of a key found.
+enum Check {
+    Accepted,
+    /// The answer for the learner: `ok` false, why, and one sentence.
+    Refused(Value),
+}
+
+fn refusal(reason: &str, message: String) -> Value {
+    json!({"ok": false, "reason": reason, "message": message})
+}
+
+/// One sentence per kind of refusal. A refused key is about the key, network trouble is
+/// about the connection, and a missing model is never blamed on the key.
+fn refusal_for(failure: &Failure, kind: ProviderKind) -> Value {
+    let label = kind.label();
+    match failure {
+        Failure::Unauthorized => refusal(
+            "key",
+            "This key was not accepted. Copy it again from the key page and paste it here."
+                .into(),
+        ),
+        Failure::Transport(_) | Failure::Timeout => refusal(
+            "network",
+            format!("Study Coach could not reach {label}. Check your internet connection and try again."),
+        ),
+        Failure::ModelUnavailable => refusal(
+            "model",
+            "That model was not found. Clear the box so Study Coach chooses one, or copy another name from your provider.".into(),
+        ),
+        other => refusal("other", other.sentence(label)),
+    }
+}
+
+/// One request to a service. A busy service still accepted the key.
+fn chat_check(fetch: &Fetch<'_>, request: &Request<'_>, kind: ProviderKind, now: u64) -> Check {
+    let failure = match fetch(request) {
+        Err(failure) => Some(failure),
+        Ok(reply) => providers::classify_failure(kind, &reply.meta, &reply.body, now),
+    };
+    match failure {
+        None | Some(Failure::RateLimited { .. }) | Some(Failure::QuotaExhausted { .. }) => {
+            Check::Accepted
+        }
+        Some(failure) => Check::Refused(refusal_for(&failure, kind)),
+    }
+}
+
+/// Checks a key through the provider's model list and picks the model to start with.
+/// OpenRouter and NVIDIA list their models without a key, so a list alone proves nothing
+/// there: OpenRouter's key status needs the key and costs nothing, and NVIDIA gets one
+/// tiny chat request with the model that was chosen.
+fn check_key_with_list(
+    fetch: &Fetch<'_>,
+    kind: ProviderKind,
+    endpoint: &str,
+    key: &str,
+    chosen: Option<&str>,
+    now: u64,
+) -> Value {
+    let models = match discovery::list_models(fetch, endpoint, Some(key), now) {
+        Ok(models) => models,
+        Err(failure) => return refusal_for(&failure, kind),
+    };
+    if let Some(status_url) = providers::key_status_url(kind) {
+        let request = Request::get(status_url)
+            .with_key(Some(key))
+            .with_timeout(KEY_STATUS_SECONDS);
+        if let Check::Refused(answer) = chat_check(fetch, &request, kind, now) {
+            return answer;
+        }
+    }
+    let model = match chosen {
+        Some(name) if models.iter().any(|model| model.id == name) => name.to_owned(),
+        Some(_) => return refusal_for(&Failure::ModelUnavailable, kind),
+        None => match best_free_model(kind, &models) {
+            Some(best) => best,
+            None => {
+                return refusal(
+                    "model",
+                    format!(
+                        "Your key works, but {} lists no free model Study Coach can add yet. Try again later, or open Choose a different model.",
+                        kind.label()
+                    ),
+                )
+            }
+        },
+    };
+    if kind == ProviderKind::Nvidia {
+        let messages = json!([{"role": "user", "content": "Reply with the single word: ready."}]);
+        let payload = providers::chat_payload(kind, &model, &messages, 0.0, 16);
+        let request = Request::post(endpoint, &payload)
+            .with_key(Some(key))
+            .with_timeout(KEY_STATUS_SECONDS);
+        if let Check::Refused(answer) = chat_check(fetch, &request, kind, now) {
+            return answer;
+        }
+    }
+    json!({"ok": true, "model": model, "models": models.len()})
 }
 
 impl App {
@@ -398,22 +521,28 @@ impl App {
         }
     }
 
-    /// POST /api/connections/test: one tiny request with a key that is not saved yet, so a
-    /// wrong key or model name is found before anything is kept. Nothing is stored and the
-    /// answer never holds the key.
-    pub(super) fn test_connection(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+    /// POST /api/connections/test: checks a key that is not saved yet, so a wrong key is
+    /// found before anything is kept. A provider with a model list is asked for that list,
+    /// which needs no model name and spends no allowance, and the answer names the best
+    /// model the app may add. A provider without a list gets one tiny chat request. Nothing
+    /// is stored and the answer never holds the key.
+    pub(super) fn test_connection(
+        &mut self,
+        body: &Value,
+        fetch: &Fetch<'_>,
+    ) -> Result<Value, (u16, String)> {
         let text = |name: &str| {
             body[name]
                 .as_str()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
         };
-        let (Some(endpoint), Some(model), Some(key)) =
-            (text("endpoint"), text("model"), text("api_key"))
-        else {
-            return Err((400, "Paste your key and choose a model first.".into()));
+        let (Some(endpoint), Some(key)) = (text("endpoint"), text("api_key")) else {
+            return Err((400, "Paste your key first.".into()));
         };
-        if self.contains_secret(endpoint) || self.contains_secret(model) {
+        let chosen = text("model");
+        if self.contains_secret(endpoint) || chosen.is_some_and(|model| self.contains_secret(model))
+        {
             return Err((
                 400,
                 "A configured credential cannot appear in connection details.".into(),
@@ -422,33 +551,23 @@ impl App {
         let kind = text("provider")
             .and_then(ProviderKind::from_id)
             .unwrap_or_else(|| ProviderKind::from_endpoint(endpoint));
+        let info = providers::provider_info(kind);
+        let now = unix_now();
+        if info.is_some() && providers::models_url(endpoint).is_some() {
+            return Ok(check_key_with_list(fetch, kind, endpoint, key, chosen, now));
+        }
+        let Some(model) = chosen.or_else(|| info.and_then(|info| info.starter_model)) else {
+            return Err((400, "Paste your key and choose a model first.".into()));
+        };
         let messages = json!([{"role": "user", "content": "Reply with the single word: ready."}]);
         let payload = providers::chat_payload(kind, model, &messages, 0.0, 16);
         let (_, _, timeout_seconds) = self.call_numbers();
         let request = Request::post(endpoint, &payload)
             .with_key(Some(key))
             .with_timeout(timeout_seconds.min(30));
-        let failure = match transport::send(&request) {
-            Err(failure) => Some(failure),
-            Ok(reply) => providers::classify_failure(kind, &reply.meta, &reply.body, unix_now()),
-        };
-        Ok(match failure {
-            // A busy service still accepted the key.
-            None | Some(Failure::RateLimited { .. }) | Some(Failure::QuotaExhausted { .. }) => {
-                json!({"ok": true})
-            }
-            Some(Failure::Unauthorized) => json!({
-                "ok": false, "reason": "key",
-                "message": "This key was not accepted. Copy it again from the key page and paste it here.",
-            }),
-            Some(Failure::ModelUnavailable) => json!({
-                "ok": false, "reason": "model",
-                "message": "That model name was not found. Use the suggested one, or copy another from your provider.",
-            }),
-            Some(other) => json!({
-                "ok": false, "reason": "other",
-                "message": other.sentence(kind.label()),
-            }),
+        Ok(match chat_check(fetch, &request, kind, now) {
+            Check::Accepted => json!({"ok": true, "model": model}),
+            Check::Refused(answer) => answer,
         })
     }
 

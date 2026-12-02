@@ -838,7 +838,7 @@ impl App {
                     "/api/sources" => self.add_source(&body),
                     "/api/sources/sample" => self.add_sample_sources(),
                     "/api/connections" => self.add_connection(&body),
-                    "/api/connections/test" => self.test_connection(&body),
+                    "/api/connections/test" => self.test_connection(&body, &transport::send),
                     "/api/quiz" => self.create_quiz(&body),
                     "/api/quiz/grade" => self.grade_quiz(&body, false),
                     "/api/quiz/solution" => self.grade_quiz(&body, true),

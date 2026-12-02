@@ -1,9 +1,10 @@
 //! Tests of the Conductor wired into the app, against fake providers on loopback.
 
+use super::refresh::best_free_model;
 use super::*;
 use crate::conductor::{Call, Discovered, KeySource, Pool, RouterState, Via};
 use crate::engine::discovery::Fetch;
-use crate::engine::providers;
+use crate::engine::providers::{self, ListedModel};
 use crate::engine::router;
 use crate::engine::transport::{Reply, Request as EngineRequest};
 use crate::engine::types::{
@@ -2076,5 +2077,199 @@ fn a_model_that_fails_in_passing_is_asked_again_as_the_retries_setting_says() {
     assert_eq!(status, 503, "{body}");
     assert_eq!(down.count(), 1);
     finish(app_zero);
+    finish(app);
+}
+
+fn test_details(provider: &str, endpoint: &str, model: Option<&str>) -> Value {
+    let mut details = json!({"provider":provider,"endpoint":endpoint,"api_key":TEST_KEY});
+    if let Some(model) = model {
+        details["model"] = json!(model);
+    }
+    details
+}
+
+fn groq_list() -> String {
+    json!({"data":[
+        {"id":"whisper-large-v3","context_window":448},
+        {"id":"llama-3.1-8b-instant","context_window":131072},
+        {"id":"openai/gpt-oss-120b","context_window":131072},
+        {"id":"openai/gpt-oss-20b","context_window":131072}
+    ]})
+    .to_string()
+}
+
+#[test]
+fn the_key_check_reads_the_model_list_and_picks_the_best_model_without_a_chat_call() {
+    let mut app = test_app();
+    let asked = Mutex::new(Vec::new());
+    let fetch = ollama_fetch(&asked, &[(GROQ_LIST, 200, groq_list())]);
+    let fetch: &Fetch<'_> = &fetch;
+    let answer = app
+        .test_connection(&test_details("groq", GROQ_CHAT, None), fetch)
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["model"], "openai/gpt-oss-120b");
+    assert_eq!(*asked.lock().unwrap(), [GROQ_LIST]);
+    assert!(!answer.to_string().contains(TEST_KEY));
+    // A model the learner typed that the list does not have is a model problem.
+    let answer = app
+        .test_connection(&test_details("groq", GROQ_CHAT, Some("not-a-model")), fetch)
+        .unwrap();
+    assert_eq!(
+        (&answer["ok"], &answer["reason"]),
+        (&json!(false), &json!("model"))
+    );
+    assert!(
+        !answer["message"].as_str().unwrap().contains("key"),
+        "{answer}"
+    );
+    // One the list has is kept as typed.
+    let answer = app
+        .test_connection(
+            &test_details("groq", GROQ_CHAT, Some("openai/gpt-oss-20b")),
+            fetch,
+        )
+        .unwrap();
+    assert_eq!(answer["model"], "openai/gpt-oss-20b");
+    finish(app);
+}
+
+#[test]
+fn a_refused_key_and_network_trouble_get_different_sentences() {
+    let mut app = test_app();
+    let asked = Mutex::new(Vec::new());
+    let refusing = ollama_fetch(
+        &asked,
+        &[(
+            GROQ_LIST,
+            401,
+            json!({"error":{"message":"Invalid API Key"}}).to_string(),
+        )],
+    );
+    let refusing: &Fetch<'_> = &refusing;
+    let key = app
+        .test_connection(&test_details("groq", GROQ_CHAT, None), refusing)
+        .unwrap();
+    assert_eq!(key["reason"], "key", "{key}");
+    assert!(key["message"]
+        .as_str()
+        .unwrap()
+        .contains("key was not accepted"));
+    let offline = ollama_fetch(&asked, &[]);
+    let offline: &Fetch<'_> = &offline;
+    let network = app
+        .test_connection(&test_details("groq", GROQ_CHAT, None), offline)
+        .unwrap();
+    assert_eq!(network["reason"], "network", "{network}");
+    let sentence = network["message"].as_str().unwrap();
+    assert!(sentence.contains("internet connection"), "{sentence}");
+    assert!(!sentence.contains("key"), "{sentence}");
+    finish(app);
+}
+
+#[test]
+fn openrouter_is_checked_with_its_key_status_and_only_free_models_are_chosen() {
+    let mut app = test_app();
+    let chat = "https://openrouter.ai/api/v1/chat/completions";
+    let list = json!({"data":[
+        {"id":"big/paid-405b","context_length":131072},
+        {"id":"meta/llama-70b:free","context_length":65536},
+        {"id":"small/model-8b:free","context_length":32768}
+    ]})
+    .to_string();
+    let asked = Mutex::new(Vec::new());
+    let good = ollama_fetch(
+        &asked,
+        &[
+            ("https://openrouter.ai/api/v1/models", 200, list.clone()),
+            (
+                "https://openrouter.ai/api/v1/key",
+                200,
+                json!({"data":{}}).to_string(),
+            ),
+        ],
+    );
+    let good: &Fetch<'_> = &good;
+    let answer = app
+        .test_connection(&test_details("openrouter", chat, None), good)
+        .unwrap();
+    assert_eq!(answer["model"], "meta/llama-70b:free", "{answer}");
+    // The list needs no key, so a bad key is caught by the key status.
+    let bad = ollama_fetch(
+        &asked,
+        &[
+            ("https://openrouter.ai/api/v1/models", 200, list),
+            (
+                "https://openrouter.ai/api/v1/key",
+                401,
+                json!({"error":{"message":"No auth"}}).to_string(),
+            ),
+        ],
+    );
+    let bad: &Fetch<'_> = &bad;
+    let answer = app
+        .test_connection(&test_details("openrouter", chat, None), bad)
+        .unwrap();
+    assert_eq!(answer["reason"], "key", "{answer}");
+    finish(app);
+}
+
+#[test]
+fn gemini_chooses_only_from_the_documented_free_models() {
+    let models = |ids: &[&str]| -> Vec<ListedModel> {
+        ids.iter()
+            .map(|id| ListedModel {
+                id: (*id).to_owned(),
+                context_window: None,
+                free: None,
+            })
+            .collect()
+    };
+    let listed = models(&["gemini-4-carbon", "gemini-3.8-flash", "gemini-4-hydrogen"]);
+    assert_eq!(
+        best_free_model(ProviderKind::Gemini, &listed).as_deref(),
+        Some("gemini-4-hydrogen")
+    );
+    let none_free = models(&["gemini-4-carbon", "gemini-4-neon"]);
+    assert_eq!(best_free_model(ProviderKind::Gemini, &none_free), None);
+    let openrouter = models(&["a/huge-405b", "b/mid-70b:free", "c/small-8b:free"]);
+    assert_eq!(
+        best_free_model(ProviderKind::OpenRouter, &openrouter).as_deref(),
+        Some("b/mid-70b:free")
+    );
+}
+
+#[test]
+fn a_provider_without_a_list_is_checked_with_its_starter_and_a_missing_model_is_not_a_bad_key() {
+    let mut app = test_app();
+    let chat = "https://api.sambanova.ai/v1/chat/completions";
+    let asked = Mutex::new(Vec::new());
+    let missing = ollama_fetch(
+        &asked,
+        &[(
+            chat,
+            404,
+            json!({"error":{"message":"The model does not exist","code":"model_not_found"}})
+                .to_string(),
+        )],
+    );
+    let missing: &Fetch<'_> = &missing;
+    let answer = app
+        .test_connection(&test_details("sambanova", chat, None), missing)
+        .unwrap();
+    assert_eq!(answer["reason"], "model", "{answer}");
+    assert!(
+        !answer["message"].as_str().unwrap().contains("key"),
+        "{answer}"
+    );
+    let working = ollama_fetch(&asked, &[(chat, 200, reply("ready"))]);
+    let working: &Fetch<'_> = &working;
+    let answer = app
+        .test_connection(&test_details("sambanova", chat, None), working)
+        .unwrap();
+    assert_eq!(
+        (&answer["ok"], &answer["model"]),
+        (&json!(true), &json!("gpt-oss-120b"))
+    );
     finish(app);
 }

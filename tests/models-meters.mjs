@@ -48,7 +48,7 @@ function makeWorld() {
     ],
     providers: [
       { id: 'groq', label: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', key_page: 'https://console.groq.com/keys', needs_card: false, free_allowance: 'Free with no card; your limits are shown in your Groq account.', data_note: 'Groq does not keep what you send by default.' },
-      { id: 'gemini', starter_model: 'gemini-2.5-flash', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key_page: 'https://aistudio.google.com/apikey', needs_card: false, free_allowance: 'Free with no card for several models.', data_note: 'Google may use what you send to improve its products.' },
+      { id: 'gemini', label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key_page: 'https://aistudio.google.com/apikey', needs_card: false, free_allowance: 'Free with no card for several models.', data_note: 'Google may use what you send to improve its products.' },
       { id: 'cloudflare', starter_model: '@cf/meta/stand-in', label: 'Cloudflare Workers AI', endpoint: 'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions', key_page: 'https://developers.cloudflare.com/workers-ai/get-started/rest-api/', needs_card: 'not-stated', free_allowance: '10,000 Neurons a day free.', data_note: 'Cloudflare says it does not train on what you send.' },
       { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', key_page: 'https://platform.openai.com/api-keys', needs_card: true, free_allowance: 'There is no free allowance.', data_note: 'OpenAI’s own data terms apply.' },
     ],
@@ -123,7 +123,7 @@ async function startMock(world) {
         item.quality = { score: 0.91, basis: 'check-up', samples: 5 };
         return send(item);
       }
-      case '/api/connections/test': return send(world.testResult || { ok: true });
+      case '/api/connections/test': return send(world.testResult || { ok: true, model: body.model || 'live/best-pick-70b' });
       case '/api/connections':
         world.connectionBody = body;
         world.nextCustom = (world.nextCustom || 8) + 1;
@@ -274,7 +274,7 @@ async function addAFreeModel() {
   await page.locator('#wizard-key').fill(secretKey);
   assert.equal(await find.isDisabled(), true, 'A provider must be chosen first.');
   await first.getByRole('radio').check();
-  assert.equal(await page.locator('#wizard-model').inputValue(), 'openai/gpt-oss-120b');
+  assert.equal(await page.locator('#wizard-model').inputValue(), '', 'A provider with a model list has no name filled in: the best one comes from the live list.');
   assert.equal(await page.locator('#wizard-model').isVisible(), false, 'A learner is not asked for a model name: it is chosen and hidden under a disclosure.');
   assert.equal(await page.locator('#wizard-model-choice > summary').innerText(), 'Choose a different model');
   assert.equal(await page.locator('#wizard-key').getAttribute('type'), 'password');
@@ -285,6 +285,8 @@ async function addAFreeModel() {
   await page.locator('#wizard-key').press('Enter');
   await page.locator('#wizard-result').getByText(/Found \d+ models? from Groq\./).waitFor();
   const saved = world.connectionBody;
+  assert.deepEqual(Object.keys(lastRequest(world, '/api/connections/test').body).sort(), ['api_key', 'endpoint', 'provider'], 'The key check names no model.');
+  assert.equal(saved.model, 'live/best-pick-70b', 'The connection is saved with the best model the key check found.');
   assert.deepEqual(Object.keys(saved).sort(), ['api_key', 'endpoint', 'model', 'name', 'provider']);
   assert.equal(saved.api_key, secretKey);
   assert.equal(saved.provider, 'groq');
@@ -312,7 +314,7 @@ async function addAFreeModel() {
   check('A provider whose address holds an account ID asks for it and fills it in');
   // A key the service does not accept is said plainly, nothing is saved and the key stays for a retry.
   await cards.nth(1).getByRole('radio').check();
-  assert.equal(await page.locator('#wizard-model').inputValue(), 'gemini-2.5-flash', 'Google Gemini starts on its own starter model.');
+  assert.equal(await page.locator('#wizard-model').inputValue(), '', 'Google Gemini has no starter name: it has a model list.');
   const savedBefore = world.requests.filter(request => request.path === '/api/connections').length;
   world.testResult = { ok: false, reason: 'key', message: 'This key was not accepted. Copy it again from the key page and paste it here.' };
   await page.locator('#wizard-key').fill('test-key-123');
@@ -322,6 +324,19 @@ async function addAFreeModel() {
   assert.equal(await page.locator('#wizard-key').inputValue(), 'test-key-123', 'The key stays so it can be corrected.');
   assert.equal(await page.locator('#wizard-result').innerText(), '', 'No model is reported ready after a failed test.');
   await shot(page, 'wizard-bad-key-desktop-dark.png');
+  world.testResult = { ok: false, reason: 'network', message: 'Study Coach could not reach Google Gemini. Check your internet connection and try again.' };
+  await page.getByRole('button', { name: 'Find my models' }).click();
+  await page.locator('#wizard-message').getByText(/Check your internet connection and try again/).waitFor();
+  assert.equal(await page.locator('#wizard-message').innerText().then(text => /key/i.test(text)), false, 'Network trouble is never blamed on the key.');
+  assert.equal(await page.locator('#wizard-model-choice').evaluate(node => node.open), false, 'Network trouble does not open the model chooser.');
+  world.testResult = { ok: false, reason: 'model', message: 'That model was not found. Clear the box so Study Coach chooses one, or copy another name from your provider.' };
+  await page.locator('#wizard-model-choice > summary').click();
+  await page.locator('#wizard-model').fill('typed-model-1');
+  await page.getByRole('button', { name: 'Find my models' }).click();
+  await page.locator('#wizard-message').getByText(/That model was not found/).waitFor();
+  assert.equal(lastRequest(world, '/api/connections/test').body.model, 'typed-model-1', 'A model the learner typed is sent to the key check.');
+  assert.equal(await page.locator('#wizard-message').innerText().then(text => /key/i.test(text)), false, 'A missing model is never blamed on the key.');
+  await page.locator('#wizard-model').fill('');
   world.testResult = null;
   check('The wizard tests the key first: a wrong key is said in plain words, nothing is saved and nothing is reported ready');
   // Advanced holds the existing custom form, collapsed.
