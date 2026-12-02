@@ -92,6 +92,11 @@ pub fn iso_time(seconds: u64) -> String {
 /// Asks Google for a token that starts one Live session. `base` is the service address
 /// without a path; the saved key travels only in a header that curl reads from its standard
 /// input. `now` is Unix seconds.
+///
+/// The request is the one Google documents for ephemeral tokens (aistudio.google.com/docs/
+/// live-api/ephemeral-tokens, checked 2026-12-02): `POST /v1beta/auth_tokens` with the key in
+/// `x-goog-api-key` and the body fields `uses`, `expireTime` and `newSessionExpireTime`. The
+/// token is the `name` field of the reply (aistudio.google.com/api-reference/live, same date).
 pub fn mint_token(base: &str, key: &str, now: u64) -> Result<Token, Failure> {
     let url = format!("{base}/v1beta/auth_tokens");
     let body = json!({
@@ -427,9 +432,20 @@ mod tests {
         assert!(request
             .to_ascii_lowercase()
             .contains("x-goog-api-key: test-key-123"));
-        assert!(request.contains(r#""uses":1"#));
-        assert!(request.contains("2023-11-14T22:33:20Z"));
-        assert!(request.contains("2023-11-14T22:14:20Z"));
+        // The page documents this exact request: version path, header and the three body fields.
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"));
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "uses": 1,
+                "expireTime": "2023-11-14T22:33:20Z",
+                "newSessionExpireTime": "2023-11-14T22:14:20Z",
+            })
+        );
     }
 
     #[test]
