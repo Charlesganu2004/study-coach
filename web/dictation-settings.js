@@ -4,7 +4,7 @@
 // the word fixes and the last twenty transcripts. Each choice is saved as soon as it is made.
 // Everything shown from the service or from the learner is put on the page as text.
 (() => {
-  const DOCS = 'https://github.com/Charlesganu2004/study-coach/blob/alpha/docs/PROVIDERS.md#listening-on-this-pc';
+  const DOCS = 'https://github.com/Charlesganu2004/study-coach/blob/main/docs/PROVIDERS.md#listening-on-this-pc';
   const LANGUAGES = [['', 'Same as my browser'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['it', 'Italian'], ['pt', 'Portuguese'], ['nl', 'Dutch'], ['hi', 'Hindi'], ['ja', 'Japanese'], ['ko', 'Korean'], ['zh', 'Chinese']];
   const mount = () => document.getElementById('dictation-settings');
   const ids = {};
