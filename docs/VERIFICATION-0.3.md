@@ -73,6 +73,27 @@ One check was made with the owner's real Groq and NVIDIA keys. These are the fac
   4. With only NVIDIA in use, the top-bar meter said only "Limit not published". It now also shows what was counted, for example "6 requests today, limit not published".
   5. An answer that failed the output check was recorded with 0 tokens although the provider reported usage. It now records the reported tokens.
 
+## Tutor voice picker, 2026-12-02
+
+What was built: a "Tutor voice" panel in the voice room with a Gemini Live voice picker (30 voices, saved in the workspace, a restart offer during a session), a relay picker for the browser's own voices with speed, pitch and a sample, Groq studio voices for the relay, and one change to model discovery (entity-extraction models such as `fastino/gliner2-pii` no longer count as chat models). Commits are on `lane/app`.
+
+What was run, with the real last lines:
+
+- Format check (msvc toolchain): `FMT-EXIT 0`.
+- `cargo clippy --locked --all-targets -- -D warnings`: `Finished` then `CLIPPY-EXIT 0`.
+- `cargo test --locked`: `test result: ok. 341 passed; 0 failed` for the library, then 11, 1, 2, 3 and 2 passed in the other test binaries; `TEST-EXIT 0`. The new tests cover the served voice table, a saved choice that is checked and survives a restart, the voice in the setup message, refusal of an unknown voice with a sentence, the saved key appearing in no response, the studio route (length limit, voice names, secrets, usage, refusals) and the refused ids of model discovery, including `fastino/gliner2-pii`.
+- Release build: `BUILD-EXIT 0`.
+- Browser suites, each ending `SUITE-EXIT 0`: home-guide-navigation, quiz-ui, ui-smoke, source-selection, lifecycle-ui, display-resolution, models-meters, first-run, voice-live (21 checks), voice-relay (19 checks), upgrade-e2e (49 checks). After the last full pass one label was shortened ("Automatic (best for your language)" so it fits a 390 px phone); voice-live and voice-relay were run again on that build and passed (21 and 19 checks); the other nine suites were not repeated after that one-string change.
+- Windows package rebuilt with `scripts/package.ps1` (`PACKAGE-EXIT 0`): `dist/StudyCoach-0.3.0-x86_64-pc-windows-gnu.zip`, SHA-256 `4C542496F3127A729458E2A7D7EE2B6CC399F51C2AA233649DC6D72A7F362325`. `scripts/test-package.ps1` printed `Package checks PASS` (`TESTPACKAGE-EXIT 0`) and refreshed `docs/PACKAGE_VERIFICATION.json`.
+- Screenshots of the Tutor voice panel at 390 and 1440 px wide, light and dark, for the relay and for Gemini Live, were looked at through the test-user kit (files under `scratch/voice-picker/me/shots`). One defect found that way: the automatic voice label was cut off at 390 px; it was shortened.
+
+What was not verified:
+
+- **No voice was heard through a real Gemini Live session.** The Live picker, the saved voice and the setup message were tested against a stand-in socket that checks only that the setup message carries the chosen name. Whether Google's live service accepts each of the 30 names was not tried.
+- **The list of 30 voices is read from the speech generation guide, not from a Live page.** The Live pages say the live model has "30 preset voices" and do not name them, and say the guide's voices differ slightly. If the live service refuses a name the page says so when the session opens. The call that would list the live voices (`GET /v1beta/voices?type=prebuilt`) needs a key and was not made. The place of `voiceName` in the setup message follows the generation config of Google's API reference and was not confirmed by a live session.
+- **No real browser voice was listened to and no real Groq studio voice was requested.** Browser voices, their late arrival, speed and pitch were tested with a stand-in speech synthesis; the studio route was tested against a local stand-in service and a mocked route in the browser. The free-plan allowance for Groq speech (10 requests and 100 a day in the table the research read) was not confirmed to belong to the free plan.
+- Only headless Microsoft Edge on Windows was used; no screen reader.
+
 ## What was not verified
 
 - **Only Groq and NVIDIA were called live, and only once.** The automated tests and the browser suites never call a real provider: every cloud path in them runs against local stand-ins and made-up keys. The one live check is the section above. Google Gemini, OpenRouter, Cloudflare, SambaNova, Cohere and OpenAI were not called, so the shape of their model lists, and Cohere's `command-r-plus` name, are unconfirmed. The provider facts in [PROVIDERS.md](PROVIDERS.md) come from documentation read on 2026-12-01 and were not rechecked today.
