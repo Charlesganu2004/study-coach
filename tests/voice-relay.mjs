@@ -254,15 +254,18 @@ try {
   assert.equal(await vf.locator('#voice-title').innerText(), 'Tutor voice');
   assert.equal(await vf.locator('#voice-live').isHidden(), true, 'the live voice picker is hidden for the relay');
   assert.match(await vf.locator('#voice-when').innerText(), /from the next sentence/);
-  assert.equal(await vf.locator('#relay-voice option').count(), 1, 'only the automatic choice before the voices arrive');
+  assert.equal(await vf.locator('#relay-voice option').count(), 7, 'the automatic choice and the six studio voices, before the browser voices arrive');
+  assert.equal(await vf.locator('#relay-voice optgroup').count(), 1);
   assert.equal(await vf.locator('#relay-sample').isVisible(), true);
   await vf.evaluate(() => window.__speech.setVoices());
-  await vf.locator('#relay-voice option').nth(4).waitFor({ state: 'attached' });
+  await vf.locator('#relay-voice optgroup').nth(3).waitFor({ state: 'attached' });
   const groups = await vf.locator('#relay-voice optgroup').evaluateAll(nodes => nodes.map(node => ({ label: node.label, names: Array.from(node.querySelectorAll('option')).map(option => option.textContent) })));
   assert.match(groups[0].label, /^English/, 'the learner’s language comes first');
   assert.match(groups[0].names[0], /^Microsoft Jenny Online \(Natural\).*\(online\)$/, 'a natural or online voice comes first in its group');
   assert.equal(groups[0].names[1], 'Alex');
-  assert.deepEqual(groups.slice(1).map(group => group.label), ['French (France)', 'German (Germany)']);
+  assert.deepEqual(groups.slice(1, 3).map(group => group.label), ['French (France)', 'German (Germany)']);
+  assert.equal(groups[3].label, 'Studio voices (through Groq)', 'studio voices come last, and only because a Groq connection is saved');
+  assert.deepEqual(groups[3].names, ['Autumn', 'Diana', 'Hannah', 'Austin', 'Daniel', 'Troy']);
   assert.equal(groups[2].names[0], injected, 'a voice name is shown as plain text');
   assert.equal(await vf.locator('#relay-voice b, #relay-voice img').count(), 0);
   assert.equal(await vf.evaluate(() => window.__injected), undefined);
@@ -296,7 +299,7 @@ try {
   const again = await voiceFrame(chosenVoice.page);
   await again.locator('#engine-name').filter({ hasText: 'Relay' }).waitFor();
   await again.evaluate(() => window.__speech.setVoices());
-  await again.locator('#relay-voice option').nth(4).waitFor({ state: 'attached' });
+  await again.locator('#relay-voice optgroup').nth(3).waitFor({ state: 'attached' });
   assert.equal(await again.locator('#relay-voice').inputValue(), 'Alex', 'the choice is saved in this browser');
   assert.equal(await again.locator('#relay-rate').inputValue(), '1.5');
   assert.equal(await again.locator('#relay-pitch').inputValue(), '0.8');
@@ -314,6 +317,63 @@ try {
   assert.equal(fallback.voice, null, 'a missing saved voice falls back to the automatic one');
   assert.equal(fallback.lang, 'en-US');
   check('a saved voice this device no longer has falls back to the automatic voice and says so');
+
+  // Studio voices: spoken sentence by sentence through the service, never stored, and given up
+  // for the room after the first refusal, with one plain notice and the browser's voice instead.
+  const wav = (() => {
+    const samples = 1600;
+    const file = Buffer.alloc(44 + samples * 2);
+    file.write('RIFF', 0);
+    file.writeUInt32LE(36 + samples * 2, 4);
+    file.write('WAVEfmt ', 8);
+    file.writeUInt32LE(16, 16);
+    file.writeUInt16LE(1, 20);
+    file.writeUInt16LE(1, 22);
+    file.writeUInt32LE(8000, 24);
+    file.writeUInt32LE(16000, 28);
+    file.writeUInt16LE(2, 32);
+    file.writeUInt16LE(16, 34);
+    file.write('data', 36);
+    file.writeUInt32LE(samples * 2, 40);
+    for (let index = 0; index < samples; index++) file.writeInt16LE(Math.round(Math.sin(index / 8) * 8000), 44 + index * 2);
+    return file.toString('base64');
+  })();
+  const speakRequests = [];
+  let refuseStudio = false;
+  await chosenVoice.context.route('**/api/voice/speak', async route => {
+    const request = JSON.parse(route.request().postData());
+    speakRequests.push(request);
+    if (refuseStudio) { await route.fulfill({ status: 502, json: { error: 'Groq has no more speech left for today. Try again tomorrow.' } }); return; }
+    await route.fulfill({ json: { audio_base64: wav, mime: 'audio/wav', voice: request.voice } });
+  });
+  await missing.locator('#relay-voice').selectOption('studio:autumn');
+  await missing.locator('#voice-status').filter({ hasText: /not played as a sample/ }).waitFor();
+  assert.equal(await missing.locator('#relay-sample').isDisabled(), true, 'a studio voice is not sampled, to save the allowance');
+  assert.match(await missing.locator('#relay-studio-note').innerText(), /goes to Groq.*never saved/);
+  await missing.locator('#hands-free').click();
+  await waitForState(missing, 'Listening');
+  const browserBefore = await missing.evaluate(() => window.__speech.utterances.length);
+  await hear(missing, 'What is a chamber?', true);
+  await missing.locator('.line.tutor .said').filter({ hasText: 'Local demonstration fixture reply.' }).waitFor();
+  await waitFor(() => speakRequests.length === 3, 'one studio request for each of the three sentences');
+  await waitForState(missing, 'Listening');
+  assert.ok(speakRequests.every(request => request.voice === 'autumn' && request.text.length > 0 && request.text.length <= 200));
+  assert.equal(await missing.evaluate(() => window.__speech.utterances.length), browserBefore, 'the browser voice stayed quiet');
+  assert.equal(await missing.locator('#notice').isHidden(), true);
+  check('a studio voice speaks each sentence, at most 200 characters, through the service and not the browser');
+
+  refuseStudio = true;
+  await hear(missing, 'And another one?', true);
+  await missing.locator('#notice-text').filter({ hasText: /studio voice could not speak.*Groq has no more speech left for today.*browser.s voice instead/ }).waitFor();
+  await waitFor(async () => (await missing.evaluate(() => window.__speech.utterances.length)) > browserBefore, 'the browser voice to take over');
+  assert.equal(speakRequests.length, 4, 'one refused request, then no more');
+  await hear(missing, 'One more question.', true);
+  await missing.locator('.line.tutor .said').nth(2).waitFor();
+  await missing.waitForTimeout(500);
+  assert.equal(speakRequests.length, 4, 'the studio voice is not tried again in this room');
+  check('a refused studio voice gives one plain notice and the reply is read by the browser instead');
+  await chosenVoice.context.unroute('**/api/voice/speak');
+  await missing.locator('#hands-free').click();
 
   for (const [width, height] of [[360, 740], [1440, 1000]]) {
     await chosenVoice.page.setViewportSize({ width, height });

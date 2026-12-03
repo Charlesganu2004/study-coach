@@ -19,6 +19,13 @@
   const synth = () => (window.speechSynthesis && window.SpeechSynthesisUtterance ? window.speechSynthesis : null);
   const liveInfo = () => ((ui().options() || {}).engines || []).find(engine => engine.id === 'gemini-live') || null;
   const voiceId = voice => voice.voiceURI || voice.name;
+  const STUDIO = 'studio:';
+  const relayInfo = () => ((ui().options() || {}).engines || []).find(engine => engine.id === 'relay') || null;
+  const studioInfo = () => {
+    const info = relayInfo();
+    return info && info.studio ? info.studio : null;
+  };
+  const studioLabel = name => `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
 
   function say(text, problem = false) {
     const line = $('voice-status');
@@ -141,12 +148,27 @@
       .sort((a, b) => rank(a.tag) - rank(b.tag) || a.label.localeCompare(b.label));
   }
 
-  // What the relay speaks with: the saved voice when this device has it, the automatic choice
-  // otherwise, plus the saved speed and pitch.
+  // What the relay speaks with: a studio voice when one is saved and Groq is connected, the saved
+  // browser voice when this device has it, the automatic choice otherwise, plus the saved speed
+  // and pitch.
   function choice() {
     const list = voices();
+    const studio = studioInfo();
+    if (state.saved.voice.startsWith(STUDIO)) {
+      const name = state.saved.voice.slice(STUDIO.length);
+      const usable = Boolean(studio && studio.ready && studio.voices.includes(name));
+      return { studio: usable ? name : null, voice: null, rate: state.saved.rate, pitch: state.saved.pitch, missing: !usable, studioMissing: !usable };
+    }
     const found = state.saved.voice ? list.find(voice => voiceId(voice) === state.saved.voice) || null : null;
-    return { voice: found, rate: state.saved.rate, pitch: state.saved.pitch, missing: Boolean(state.saved.voice && !found && list.length) };
+    return { studio: null, voice: found, rate: state.saved.rate, pitch: state.saved.pitch, missing: Boolean(state.saved.voice && !found && list.length), studioMissing: false };
+  }
+
+  function describeStudio() {
+    const studio = studioInfo();
+    const now = choice();
+    $('relay-studio-note').textContent = now.studio ? studio.leaves : (studio && !studio.ready ? studio.reason : '');
+    $('relay-sample').disabled = !synth() || Boolean(now.studio);
+    if (now.studio) say('A studio voice is not played as a sample, to save your Groq allowance. It speaks in the tutor\u2019s next answer.');
   }
 
   function buildRelay() {
@@ -164,6 +186,7 @@
       return;
     }
     select.disabled = false;
+    const studio = studioInfo();
     for (const group of grouped(voices())) {
       const set = document.createElement('optgroup');
       set.label = group.label;
@@ -175,15 +198,28 @@
       }
       select.append(set);
     }
+    if (studio && studio.ready) {
+      const set = document.createElement('optgroup');
+      set.label = 'Studio voices (through Groq)';
+      for (const name of studio.voices) {
+        const option = document.createElement('option');
+        option.value = `${STUDIO}${name}`;
+        option.textContent = studioLabel(name);
+        set.append(option);
+      }
+      select.append(set);
+    }
     const now = choice();
-    select.value = now.voice ? voiceId(now.voice) : '';
+    select.value = now.studio ? `${STUDIO}${now.studio}` : (now.voice ? voiceId(now.voice) : '');
     $('relay-rate').value = String(state.saved.rate);
     $('relay-pitch').value = String(state.saved.pitch);
     $('relay-rate-out').textContent = state.saved.rate.toFixed(1);
     $('relay-pitch-out').textContent = state.saved.pitch.toFixed(1);
-    if (now.missing) say('The voice you chose before is not on this device, so the automatic voice is used. Choose another one below.');
+    if (now.studioMissing) say('The studio voice you chose needs a saved Groq connection, so the automatic voice is used. Add one in Models or choose another voice.');
+    else if (now.missing) say('The voice you chose before is not on this device, so the automatic voice is used. Choose another one below.');
     else if (!state.stored) say('This browser cannot keep your choice after you close it.');
     else if ($('voice-status').textContent.startsWith('The voice you chose before')) say('');
+    describeStudio();
   }
 
   function chooseRelay() {
@@ -191,6 +227,7 @@
     state.saved.rate = clamp($('relay-rate').value, 0.5, 2);
     state.saved.pitch = clamp($('relay-pitch').value, 0, 2);
     say(store() ? 'Saved in this browser.' : 'This browser cannot keep your choice after you close it, so it applies until you leave this page.', !state.stored);
+    describeStudio();
   }
 
   // Sets the voice, language, speed and pitch of one spoken sentence. `automatic` is the voice the

@@ -6,18 +6,20 @@
 (() => {
   const MAX_MESSAGE_BYTES = 2300;
   const MAX_SENTENCE = 220;
+  // One studio request speaks at most 200 characters.
+  const STUDIO_SENTENCE = 200;
   const encoder = new TextEncoder();
 
   // The words of a reply cut into sentences short enough for any voice to read cleanly.
-  function sentences(text) {
+  function sentences(text, longest = MAX_SENTENCE) {
     const found = text.replace(/\s+/g, ' ').trim().match(/[^.!?…]+(?:[.!?…]+["')\]]*|$)\s*/g) || [];
     const result = [];
     for (let piece of found) {
       piece = piece.trim();
-      while (piece.length > MAX_SENTENCE) {
-        let cut = piece.lastIndexOf(',', MAX_SENTENCE);
-        if (cut < 40) cut = piece.lastIndexOf(' ', MAX_SENTENCE);
-        if (cut < 40) cut = MAX_SENTENCE;
+      while (piece.length > longest) {
+        let cut = piece.lastIndexOf(',', longest);
+        if (cut < 40) cut = piece.lastIndexOf(' ', longest);
+        if (cut < 40) cut = longest;
         result.push(piece.slice(0, cut + 1).trim());
         piece = piece.slice(cut + 1).trim();
       }
@@ -64,6 +66,11 @@
     let answering = false;
     let waiting = [];
     let speakingToken = 0;
+    // The studio voice is given up for the rest of the room after its first refusal, so the
+    // learner hears one notice and the browser's voice, not a notice for every sentence.
+    let studioFailed = false;
+    let studioContext = null;
+    let studioSource = null;
     let restartTimer = 0;
     let recorder = null;
     let recorderStream = null;
@@ -90,14 +97,77 @@
 
     function interrupt() {
       speakingToken += 1;
+      if (studioSource) { const source = studioSource; studioSource = null; try { source.stop(); } catch { /* It had already ended. */ } }
       if (canSpeak) synth.cancel();
       if (active && !answering) ui.setState(idleState(), idleDetail());
     }
 
+    function bytesOf(base64) {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+      return bytes.buffer;
+    }
+
+    // Plays one piece of studio sound from memory and resolves when it ends. The sound is never
+    // stored.
+    async function playStudio(base64, token) {
+      if (!studioContext) studioContext = new AudioContext();
+      if (studioContext.state === 'suspended') await studioContext.resume();
+      const buffer = await studioContext.decodeAudioData(bytesOf(base64));
+      if (token !== speakingToken) return;
+      await new Promise(resolve => {
+        const source = studioContext.createBufferSource();
+        source.buffer = buffer;
+        source.connect(studioContext.destination);
+        source.onended = resolve;
+        studioSource = source;
+        source.start();
+      });
+      studioSource = null;
+    }
+
+    // Speaks a reply sentence by sentence with a studio voice. The next sentence is asked for while
+    // the current one plays. The first refusal ends the studio voice for this room and the rest of
+    // the reply is read by the browser instead.
+    async function speakStudio(text, voice, token) {
+      const parts = sentences(text, STUDIO_SENTENCE);
+      if (!parts.length) { ui.setState(idleState(), idleDetail()); return; }
+      const ask = part => {
+        const request = ui.api('/api/voice/speak', { text: part, voice });
+        request.catch(() => {});
+        return request;
+      };
+      ui.setState('speaking');
+      let index = 0;
+      try {
+        let pending = ask(parts[0]);
+        for (; index < parts.length; index++) {
+          const reply = await pending;
+          if (token !== speakingToken || !active) return;
+          pending = index + 1 < parts.length ? ask(parts[index + 1]) : null;
+          await playStudio(reply.audio_base64, token);
+          if (token !== speakingToken || !active) return;
+        }
+        if (active) ui.setState(idleState(), idleDetail());
+      } catch (error) {
+        if (token !== speakingToken || !active) return;
+        studioFailed = true;
+        ui.notice('', `The studio voice could not speak. ${error.message} The tutor will use your browser\u2019s voice instead.`);
+        speakWithBrowser(parts.slice(index).join(' '), token);
+      }
+    }
+
     function speak(text) {
-      if (!canSpeak) { ui.setState(idleState(), idleDetail()); return; }
+      const chosen = window.voiceRoom.voices.choice();
       const token = ++speakingToken;
-      synth.cancel();
+      if (canSpeak) synth.cancel();
+      if (chosen.studio && !studioFailed) { speakStudio(text, chosen.studio, token); return; }
+      speakWithBrowser(text, token);
+    }
+
+    function speakWithBrowser(text, token) {
+      if (!canSpeak) { ui.setState(idleState(), idleDetail()); return; }
       const parts = sentences(text);
       const voice = pickVoice();
       const chosen = window.voiceRoom.voices;
@@ -305,6 +375,8 @@
 
       async stop() {
         active = false;
+        studioFailed = false;
+        if (studioContext) { studioContext.close().catch(() => {}); studioContext = null; }
         window.clearTimeout(restartTimer);
         waiting = [];
         if (recognition) { const finished = recognition; recognition = null; try { finished.abort(); } catch { /* Already stopped. */ } }
