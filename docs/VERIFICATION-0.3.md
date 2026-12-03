@@ -94,6 +94,30 @@ What was not verified:
 - **No real browser voice was listened to and no real Groq studio voice was requested.** Browser voices, their late arrival, speed and pitch were tested with a stand-in speech synthesis; the studio route was tested against a local stand-in service and a mocked route in the browser. The free-plan allowance for Groq speech (10 requests and 100 a day in the table the research read) was not confirmed to belong to the free plan.
 - Only headless Microsoft Edge on Windows was used; no screen reader.
 
+## Dictation, 2026-12-02
+
+Built as Study Coach's own feature, modelled on what the Hex dictation app does (hold a key, speak, the text appears at the cursor). No code, asset or program from Hex is installed, called or copied.
+
+Results (gated runs on the lane worktree):
+
+- `cargo +stable-x86_64-pc-windows-msvc fmt --all -- --check`: `FMT-EXIT 0`.
+- `cargo clippy --locked --all-targets -- -D warnings`: `CLIPPY-EXIT 0`.
+- `cargo test --locked`: `test result: ok. 357 passed; 0 failed` for the library, `TEST-EXIT 0`. The new tests cover the chat-model admission rule, the loopback speech probe (found by its route, GET only, loopback only), a local stand-in server preferred over Groq (no request reaches the Groq stand-in), a local server that fails (reported, nothing sent to Groq), the hint and word fixes (applied, bounded, sent as the `prompt` field), settings validation and persistence, the history (capped at 20, validated, refused when edited by hand, deleted, no key and no audio in the file), the browser-heard text route, and the access guard on every new route.
+- `cargo build --locked --release`: `BUILD-EXIT 0`.
+- Browser suites, each `exit 0`: home-guide-navigation, quiz-ui, ui-smoke, source-selection, lifecycle-ui, display-resolution, models-meters, first-run, voice-live (21 checks), voice-relay (19), upgrade-e2e (49), dictation (15). A first run of display-resolution found a real defect (the new sound switch was an 18 px target) and was fixed; an earlier crash message from Node's event loop at the end of that run was the same failure being reported.
+- `tests/dictation.mjs` uses Edge's fake microphone and answers the clip upload itself. It checks: a short press or a chord does nothing; hold and release inserts at the cursor without losing text and fires the input event; only a selection is replaced; the tutor message, the notes editor and the page finder; double tap locks and one more tap finishes; Esc cancels (also a locked session); no text box gives Copy and Ask this on Home; markup stays plain text in the panel, the box and the history; the microphone button; sounds off; a changed key honoured after a reload; the Voice room responds to the same key with the keyboard in the main window and inside the room; the three motion levels; no sideways scroll and 44 px targets from 360 to 2560 px in both themes.
+- Screenshots of the listening panel and the Dictation settings at 390 and 1440 px, light and dark, were looked at (`scratch/dictation/shots`).
+- Windows package rebuilt: `dist/StudyCoach-0.3.0-x86_64-pc-windows-gnu.zip`, SHA-256 `408896207E6E0DF253CCD044D53764F3F08439FADB40F875C5B1B12CF740EE16`; `scripts/test-package.ps1` ended `TESTPACKAGE-EXIT 0`.
+
+What was not verified:
+
+- **No real microphone was used.** Edge's fake device produces a test tone; no speech was spoken or recognised.
+- **No real local speech server was run.** The probe and the upload were tested against stand-ins. Speaches and LocalAI were not installed, so the real route answers (405 or 422 to a GET), the model names they list and their Windows support are from their pages and search summaries (see docs/PROVIDERS.md), not from a run.
+- **No real key was used.** Groq was never called; the clip upload is answered by the test.
+- The browser's own recognition path was only run through the service route with a stand-in; no browser recognition was heard.
+- The link in the settings to the PROVIDERS section points at the repository's alpha branch and was not opened.
+- Only headless Microsoft Edge on Windows; no screen reader.
+
 ## What was not verified
 
 - **Only Groq and NVIDIA were called live, and only once.** The automated tests and the browser suites never call a real provider: every cloud path in them runs against local stand-ins and made-up keys. The one live check is the section above. Google Gemini, OpenRouter, Cloudflare, SambaNova, Cohere and OpenAI were not called, so the shape of their model lists, and Cohere's `command-r-plus` name, are unconfirmed. The provider facts in [PROVIDERS.md](PROVIDERS.md) come from documentation read on 2026-12-01 and were not rechecked today.

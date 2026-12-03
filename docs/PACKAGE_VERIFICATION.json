@@ -1,6 +1,6 @@
 {
     "archive":  "StudyCoach-0.3.0-x86_64-pc-windows-gnu.zip",
-    "archive_sha256":  "4c542496f3127a729458e2a7d7ee2b6cc399f51c2aa233649dc6d72a7f362325",
+    "archive_sha256":  "408896207e6e0df253ccd044d53764f3f08439fadb40f875c5b1b12cf740ee16",
     "platform":  "Windows x86_64 GNU",
     "status":  "pass",
     "checks":  [
