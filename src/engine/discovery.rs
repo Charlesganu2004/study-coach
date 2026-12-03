@@ -138,6 +138,80 @@ fn probe(fetch: &Fetch<'_>, kind: ProviderKind, port: u16, prefix: &str) -> Opti
     None
 }
 
+/// Servers that turn speech into text over an OpenAI-style route, with the port each one uses
+/// by default: Speaches serves `/v1/audio/transcriptions` on port 8000 (speaches.ai usage
+/// page, checked 2026-12-02), and LocalAI on port 8080 (its README, checked 2026-12-02).
+/// whisper.cpp also defaults to port 8080 but has its own `/inference` route, so it never
+/// passes the route check below.
+const SPEECH_SERVERS: [(&str, u16); 2] = [("Speaches", 8000), ("LocalAI", 8080)];
+/// The model a server is asked for when its list names none that listens.
+const DEFAULT_SPEECH_MODEL: &str = "whisper-1";
+/// Words in a model id that mark one that turns speech into text.
+const SPEECH_MODEL_WORDS: [&str; 4] = ["whisper", "parakeet", "moonshine", "transcri"];
+
+/// A speech to text server found on this PC.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundSpeech {
+    pub name: &'static str,
+    /// Always an `http://127.0.0.1:<port>` address, without a trailing slash.
+    pub base: String,
+    /// The model to ask for.
+    pub model: String,
+}
+
+impl FoundSpeech {
+    /// The address recordings are sent to.
+    pub fn transcription_url(&self) -> String {
+        format!("{}/v1/audio/transcriptions", self.base)
+    }
+}
+
+/// Looks for a speech to text server on the loopback address, in parallel, with GET requests
+/// only. A server counts when its transcription route answers a GET with "wrong method" or
+/// "missing form", which says the route exists without sending it any audio. The first one in
+/// the table wins. Only `http://127.0.0.1` URLs are requested.
+pub fn scan_speech(fetch: &Fetch<'_>) -> Option<FoundSpeech> {
+    thread::scope(|scope| {
+        let probes: Vec<_> = SPEECH_SERVERS
+            .iter()
+            .map(|&(name, port)| scope.spawn(move || probe_speech(fetch, name, port)))
+            .collect();
+        probes
+            .into_iter()
+            .filter_map(|probe| probe.join().ok().flatten())
+            .next()
+    })
+}
+
+fn probe_speech(fetch: &Fetch<'_>, name: &'static str, port: u16) -> Option<FoundSpeech> {
+    let base = format!("http://127.0.0.1:{port}");
+    let route = local_get(fetch, &format!("{base}/v1/audio/transcriptions")).ok()?;
+    if !matches!(route.meta.status, 400 | 405 | 415 | 422) {
+        return None;
+    }
+    let ids: Vec<String> = local_get(fetch, &format!("{base}/v1/models"))
+        .ok()
+        .filter(|reply| (200..300).contains(&reply.meta.status))
+        .and_then(|reply| reply.json())
+        .and_then(|body| body.get("data").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry.get("id")?.as_str())
+        .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+        .take(500)
+        .map(str::to_owned)
+        .collect();
+    let model = ids
+        .iter()
+        .find(|id| {
+            let lower = id.to_ascii_lowercase();
+            SPEECH_MODEL_WORDS.iter().any(|word| lower.contains(word))
+        })
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_SPEECH_MODEL.to_owned());
+    Some(FoundSpeech { name, base, model })
+}
+
 /// llama.cpp reports the window it actually runs with at `/props`; the model list only
 /// has the training maximum.
 fn apply_running_window(fetch: &Fetch<'_>, base: &str, models: &mut [ListedModel]) {
@@ -320,6 +394,58 @@ mod tests {
                 "{port}"
             );
         }
+    }
+
+    #[test]
+    fn a_speech_server_is_found_by_its_transcription_route_and_listed_model() {
+        let fake = Fake::new(&[
+            (
+                "http://127.0.0.1:8000/v1/audio/transcriptions",
+                405,
+                r#"{"detail":"Method Not Allowed"}"#,
+            ),
+            (
+                "http://127.0.0.1:8000/v1/models",
+                200,
+                r#"{"data":[{"id":"speaches-ai/Kokoro-82M-v1.0-ONNX"},{"id":"Systran/faster-whisper-small"}]}"#,
+            ),
+        ]);
+        let found = scan_speech(&|request: &Request<'_>| fake.fetch(request)).unwrap();
+        assert_eq!(found.name, "Speaches");
+        assert_eq!(found.model, "Systran/faster-whisper-small");
+        assert_eq!(
+            found.transcription_url(),
+            "http://127.0.0.1:8000/v1/audio/transcriptions"
+        );
+        assert!(fake.keys.lock().unwrap().iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_server_without_the_route_or_with_another_one_is_not_a_speech_server() {
+        let fake = Fake::new(&[
+            (
+                "http://127.0.0.1:8080/v1/audio/transcriptions",
+                404,
+                r#"{"error":"not found"}"#,
+            ),
+            ("http://127.0.0.1:8000/v1/audio/transcriptions", 401, "{}"),
+        ]);
+        assert!(scan_speech(&|request: &Request<'_>| fake.fetch(request)).is_none());
+        let nothing = Fake::new(&[]);
+        assert!(scan_speech(&|request: &Request<'_>| nothing.fetch(request)).is_none());
+        let asked = nothing.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2);
+        for url in &asked {
+            assert_eq!(validate_endpoint(url), Ok(true), "{url}");
+            assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_speech_server_with_no_model_list_gets_the_default_model_name() {
+        let fake = Fake::new(&[("http://127.0.0.1:8080/v1/audio/transcriptions", 422, "{}")]);
+        let found = scan_speech(&|request: &Request<'_>| fake.fetch(request)).unwrap();
+        assert_eq!((found.name, found.model.as_str()), ("LocalAI", "whisper-1"));
     }
 
     #[test]

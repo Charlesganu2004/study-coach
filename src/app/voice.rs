@@ -285,7 +285,7 @@ fn missing_conversation() -> (u16, String) {
 
 /// A recording on disk for the length of one request. It is removed when this value goes away,
 /// whether the request worked or not.
-struct TemporaryAudio(PathBuf);
+pub(super) struct TemporaryAudio(pub(super) PathBuf);
 
 impl Drop for TemporaryAudio {
     fn drop(&mut self) {
@@ -301,7 +301,7 @@ impl App {
 
     /// The saved Groq key that turns recordings into text: a saved connection to Groq, or the
     /// Groq key saved for the bundled models.
-    fn groq_key(&self) -> Option<String> {
+    pub(super) fn groq_key(&self) -> Option<String> {
         self.saved_key_for(live::is_groq_address)
             .or_else(|| (!self.keys.groq.is_empty()).then(|| self.keys.groq.clone()))
     }
@@ -313,7 +313,7 @@ impl App {
         })
     }
 
-    fn voice_failure(&self, failure: &Failure, service: &str) -> (u16, String) {
+    pub(super) fn voice_failure(&self, failure: &Failure, service: &str) -> (u16, String) {
         let sentence = failure.sentence(service);
         if self.contains_secret(&sentence) {
             return (
@@ -486,63 +486,12 @@ impl App {
         Ok(result)
     }
 
-    /// POST /api/voice/transcribe: one recording to words. `url` is the speech to text
-    /// service. The recording is written to a temporary file for the upload and removed before
-    /// this returns.
+    /// POST /api/voice/transcribe: one recording to words for push-to-talk in the voice room.
+    /// It listens the way dictation does, so a speech server on this PC comes first and the
+    /// learner's word fixes apply. `url` is Groq's speech to text service.
     pub(super) fn voice_transcribe(&self, body: &Value, url: &str) -> Result<Value, (u16, String)> {
-        let key = self.groq_key().ok_or((
-            400,
-            "Push-to-talk dictation needs a saved Groq connection. Add one in Models first."
-                .to_owned(),
-        ))?;
-        let (content_type, extension) =
-            body["mime"].as_str().and_then(live::audio_format).ok_or((
-                400,
-                "This recording type is not supported. Try again in another browser.".to_owned(),
-            ))?;
-        let audio = live::decode_base64(body["audio_base64"].as_str().unwrap_or(""))
-            .map_err(|error| (400, error))?;
-        live::check_audio_size(audio.len()).map_err(|error| (400, error))?;
-        let language = body["language"].as_str().and_then(|tag| {
-            let primary = tag.split(['-', '_']).next().unwrap_or("");
-            ((2..=3).contains(&primary.len())
-                && primary.bytes().all(|byte| byte.is_ascii_alphabetic()))
-            .then(|| primary.to_ascii_lowercase())
-        });
-        let path = self.directory.join(format!(
-            ".voice-{}.tmp",
-            random_token().map_err(|error| (500, error))?
-        ));
-        let _guard = TemporaryAudio(path.clone());
-        private_file(&path, true)
-            .and_then(|mut file| {
-                file.write_all(&audio)
-                    .and_then(|()| file.flush())
-                    .map_err(|_| "Cannot prepare the recording.".to_owned())
-            })
-            .map_err(|error| (500, error))?;
-        let name = format!("clip.{extension}");
-        let text = live::transcribe(
-            url,
-            &key,
-            &path,
-            &name,
-            content_type,
-            language.as_deref(),
-            unix_now(),
-        )
-        .map_err(|failure| self.voice_failure(&failure, "Groq"))?;
-        if self.contains_secret(&text) {
-            return Err((
-                502,
-                "The recording could not be turned into text. Try again.".into(),
-            ));
-        }
-        let mut end = text.len().min(2300);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        Ok(json!({"text": &text[..end]}))
+        let heard = self.transcribe_clip(body, url)?;
+        Ok(json!({"text": heard.text}))
     }
 
     /// POST /api/voice/speak: one short piece of the tutor's reply spoken with a studio voice.

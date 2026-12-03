@@ -6,22 +6,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-const TEST_KEY: &str = "test-key-123";
+pub(super) const TEST_KEY: &str = "test-key-123";
 const GEMINI_ADDRESS: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-const GROQ_ADDRESS: &str = "https://api.groq.com/openai/v1/chat/completions";
+pub(super) const GROQ_ADDRESS: &str = "https://api.groq.com/openai/v1/chat/completions";
 
 /// A service on the loopback address that answers every request the same way and keeps the
 /// raw bytes of each request it was sent.
-struct Fake {
-    base: String,
+pub(super) struct Fake {
+    pub(super) base: String,
     seen: Arc<Mutex<Vec<Vec<u8>>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Fake {
-    fn start(status: u16, body: &str) -> Self {
+    pub(super) fn start(status: u16, body: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -77,7 +77,7 @@ impl Fake {
         }
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(super) fn requests(&self) -> Vec<String> {
         self.seen
             .lock()
             .unwrap()
@@ -96,7 +96,7 @@ impl Drop for Fake {
     }
 }
 
-fn test_app() -> App {
+pub(super) fn test_app() -> App {
     let directory = env::temp_dir().join(format!(
         "study-coach-voice-test-{}",
         random_token().unwrap()
@@ -114,14 +114,14 @@ fn test_app() -> App {
     app
 }
 
-fn connect(app: &mut App, name: &str, endpoint: &str) {
+pub(super) fn connect(app: &mut App, name: &str, endpoint: &str) {
     app.add_connection(
         &json!({"name":name,"model":"some-model","endpoint":endpoint,"api_key":TEST_KEY}),
     )
     .unwrap();
 }
 
-fn call(app: &mut App, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+pub(super) fn call(app: &mut App, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
     let origin = format!("http://{}", app.authority);
     let headers = BTreeMap::from([
         ("host".to_owned(), app.authority.clone()),
@@ -142,13 +142,13 @@ fn call(app: &mut App, method: &str, path: &str, body: Option<Value>) -> (u16, V
     )
 }
 
-fn finish(app: App) {
+pub(super) fn finish(app: App) {
     let directory = app.directory.clone();
     drop(app);
     fs::remove_dir_all(directory).unwrap();
 }
 
-fn leftovers(directory: &Path) -> Vec<String> {
+pub(super) fn leftovers(directory: &Path) -> Vec<String> {
     fs::read_dir(directory)
         .unwrap()
         .filter_map(|entry| entry.ok())

@@ -196,6 +196,19 @@ impl App {
         let mut next: Vec<Discovered> = Vec::new();
 
         let found = discovery::scan_local(fetch);
+        let speech_before = self.dictation.speech.clone();
+        self.dictation.speech = discovery::scan_speech(fetch);
+        match (&speech_before, &self.dictation.speech) {
+            (None, Some(speech)) => changes.push(format!(
+                "{} is running on this PC, so dictation now stays on this computer.",
+                speech.name
+            )),
+            (Some(old), None) => changes.push(format!(
+                "{} did not answer on this PC. Start it, then refresh again; dictation uses your other service meanwhile.",
+                old.name
+            )),
+            _ => {}
+        }
         let seen: BTreeSet<&'static str> = found.iter().map(|runtime| runtime.kind.id()).collect();
         // A runtime that did not answer keeps its models in the list, marked offline.
         next.extend(

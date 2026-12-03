@@ -2,6 +2,9 @@
 //! receives only public state and a per-process CSRF token. Requests are serialized
 //! so changing credentials cannot race an in-flight provider request.
 
+mod dictation;
+#[cfg(test)]
+mod dictation_tests;
 #[cfg(test)]
 mod model_tests;
 mod models;
@@ -37,6 +40,8 @@ const MAX_SOURCES: usize = 64;
 const MAX_SOURCE_TEXT: usize = 16 * 1024;
 const MAX_CORPUS: usize = 180 * 1024;
 const MAX_HISTORY: usize = 50;
+/// The largest settings.json: the learner's word fixes are the only part that grows.
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 const DEFAULT_PROFILE: &str = "groq-120b";
 const ENV_TEMPLATE: &str =
     "# Study Coach credentials. Never share or commit this file.\nGROQ_API_KEY=\nNVIDIA_API_KEY=\n";
@@ -107,6 +112,7 @@ struct App {
     router: RouterState,
     usage: UsageLedger,
     conversations: voice::Conversations,
+    dictation: dictation::Dictation,
     // The prebuilt voice Gemini Live speaks with; always a name from the voice table.
     live_voice: String,
 }
@@ -635,11 +641,15 @@ impl App {
         };
         let conversations = voice::Conversations::load(&directory)?;
         let preferences: Value = if saved_settings.exists() {
-            serde_json::from_str(&load_text(&saved_settings, 4096)?)
+            serde_json::from_str(&load_text(&saved_settings, MAX_SETTINGS_BYTES)?)
                 .map_err(|_| "Saved app settings are invalid JSON.")?
         } else {
             json!({})
         };
+        let dictation = dictation::Dictation::load(
+            &directory,
+            dictation::DictationSettings::saved(&preferences),
+        )?;
         let live_voice = voice::saved_live_voice(&preferences);
         let selected_profile = preferences["profile"]
             .as_str()
@@ -665,7 +675,8 @@ impl App {
             materials,
             progress,
             profiles,
-            conversations.data()
+            conversations.data(),
+            dictation.data()
         ])
         .to_string();
         if keys.contains_secret(&public_data) || connections.contains_secret(&public_data) {
@@ -695,6 +706,7 @@ impl App {
             router,
             usage,
             conversations,
+            dictation,
             live_voice,
         })
     }
@@ -781,6 +793,7 @@ impl App {
             ("GET", "/api/models") => Response::json(200, self.models_body()),
             ("GET", "/api/usage") => Response::json(200, self.usage_body()),
             ("GET", "/api/voice/options") => Response::json(200, self.voice_options()),
+            ("GET", "/api/dictation") => Response::json(200, self.dictation_state()),
             ("GET", "/api/conversations") => Response::json(200, self.conversation_list()),
             ("GET", path) if path.starts_with("/api/conversations/") => {
                 match self.conversation_get(&path["/api/conversations/".len()..]) {
@@ -826,6 +839,10 @@ impl App {
                     "/api/voice/transcript",
                     "/api/voice/settings",
                     "/api/voice/speak",
+                    "/api/dictation/settings",
+                    "/api/dictation/transcribe",
+                    "/api/dictation/look",
+                    "/api/dictation/text",
                 ]
                 .contains(&path) =>
             {
@@ -868,6 +885,12 @@ impl App {
                     "/api/voice/transcript" => self.voice_transcript(&body),
                     "/api/voice/settings" => self.save_voice_settings(&body),
                     "/api/voice/speak" => self.voice_speak(&body, voice_engine::SPEAK_URL),
+                    "/api/dictation/settings" => self.save_dictation_settings(&body),
+                    "/api/dictation/transcribe" => {
+                        self.dictation_transcribe(&body, voice_engine::TRANSCRIBE_URL)
+                    }
+                    "/api/dictation/look" => Ok(self.dictation_look(&transport::send)),
+                    "/api/dictation/text" => self.dictation_text(&body),
                     "/api/export/docx" => {
                         if self.contains_secret(&body.to_string()) {
                             return Response::error(
@@ -892,6 +915,10 @@ impl App {
                     Err((status, message)) => Response::error(status, &message),
                 }
             }
+            ("DELETE", "/api/dictation/history") => match self.dictation_clear() {
+                Ok(value) => Response::json(200, value),
+                Err((status, message)) => Response::error(status, &message),
+            },
             ("DELETE", "/api/sources/sample") => match self.remove_sample_sources() {
                 Ok(value) => Response::json(200, value),
                 Err((status, message)) => Response::error(status, &message),
@@ -950,7 +977,7 @@ impl App {
         guide_visible: bool,
         chat_profiles: Option<&[String]>,
     ) -> Result<(), (u16, String)> {
-        let mut value = json!({"profile": profile, "guide_visible": guide_visible, "live_voice": self.live_voice});
+        let mut value = json!({"profile": profile, "guide_visible": guide_visible, "live_voice": self.live_voice, "dictation": self.dictation.settings.to_json()});
         if let Some(group) = chat_profiles {
             value["chat_profiles"] = json!(group);
         }
@@ -2123,7 +2150,9 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
         ("POST", "/api/import") => MAX_BODY,
         // Four 12-turn histories may include escaped Unicode or control characters.
         ("POST", "/api/chat") => 3 * 1024 * 1024,
-        ("POST", "/api/voice/transcribe") => voice::TRANSCRIBE_BODY_LIMIT,
+        ("POST", "/api/voice/transcribe" | "/api/dictation/transcribe") => {
+            voice::TRANSCRIBE_BODY_LIMIT
+        }
         _ => 256 * 1024,
     };
     if length > body_limit {
@@ -2360,6 +2389,7 @@ mod tests {
             router: RouterState::new(),
             usage: UsageLedger::new(),
             conversations: voice::Conversations::default(),
+            dictation: dictation::Dictation::new(dictation::DictationSettings::default()),
             live_voice: voice_engine::DEFAULT_LIVE_VOICE.into(),
         }
     }

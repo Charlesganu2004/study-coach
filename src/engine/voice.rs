@@ -342,33 +342,46 @@ pub fn check_audio_size(length: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The speech to text service one recording goes to: Groq with its saved key, or a server on
+/// this PC that needs no key.
+#[derive(Clone, Copy, Debug)]
+pub struct Listener<'a> {
+    pub url: &'a str,
+    pub key: Option<&'a str>,
+    pub model: &'a str,
+    pub kind: ProviderKind,
+}
+
 /// Sends one recording to the speech to text service and returns the words. `file` is the
-/// temporary copy of the audio; the caller removes it.
+/// temporary copy of the audio; the caller removes it. `prompt` is the recognition hint, a
+/// short list of words to spell the way the learner's notes do.
 pub fn transcribe(
-    url: &str,
-    key: &str,
+    listener: &Listener<'_>,
     file: &Path,
     file_name: &str,
     content_type: &str,
     language: Option<&str>,
+    prompt: Option<&str>,
     now: u64,
 ) -> Result<String, Failure> {
     let mut fields = vec![
-        ("model", TRANSCRIBE_MODEL),
+        ("model", listener.model),
         ("response_format", "json"),
         ("temperature", "0"),
     ];
     if let Some(language) = language {
         fields.push(("language", language));
     }
-    let upload = Upload::new(url, "file", file, file_name)
-        .with_key(Some(key))
+    if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) {
+        fields.push(("prompt", prompt));
+    }
+    let upload = Upload::new(listener.url, "file", file, file_name)
+        .with_key(listener.key)
         .with_content_type(content_type)
         .with_fields(&fields)
         .with_timeout(60);
     let reply = transport::send_upload(&upload)?;
-    if let Some(failure) =
-        providers::classify_failure(ProviderKind::Groq, &reply.meta, &reply.body, now)
+    if let Some(failure) = providers::classify_failure(listener.kind, &reply.meta, &reply.body, now)
     {
         return Err(failure);
     }
