@@ -12,7 +12,7 @@
     'gemini-live': 'Gemini Live fixes the voice when a session starts, so a new choice is used from your next session.',
     relay: 'Your browser speaks each sentence with the voice you choose, so a new choice is used from the next sentence.',
   };
-  const AUTOMATIC = 'Automatic (the best voice for your language)';
+  const AUTOMATIC = 'Automatic (best for your language)';
   const state = { engine: null, active: false, startedWith: null, saved: { voice: '', rate: 1, pitch: 1 }, stored: true };
 
   const ui = () => window.voiceRoom.ui;
