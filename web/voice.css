@@ -60,6 +60,22 @@ html[data-motion="full"] .big[aria-pressed="true"] svg { animation: blink 1.4s e
 .notice p { flex: 1 1 16rem; }
 .action { min-height: max(var(--target), 44px); padding: 0 var(--space-5); border: 2px solid currentColor; border-radius: var(--radius-pill); background: var(--accent-fill); color: var(--on-accent); font-weight: 600; cursor: pointer; }
 
+.voice-panel { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-2); background: var(--surface); }
+.voice-panel[hidden] { display: none; }
+.voice-panel h2 { font-family: var(--font-display); font-size: var(--fs-lg); font-weight: 600; }
+.voice-fields { display: grid; gap: var(--space-3); }
+.voice-fields[hidden] { display: none; }
+.voice-fields label, .voice-range label { font-weight: 600; }
+.voice-fields select { width: 100%; min-height: max(var(--target), 44px); padding: 0 var(--space-3); border: 2px solid var(--line-strong); border-radius: var(--radius-2); background: var(--surface-raised); color: var(--ink); }
+.voice-range { display: grid; gap: var(--space-1); }
+.voice-range label { display: flex; justify-content: space-between; gap: var(--space-3); }
+.voice-range output { font-family: var(--font-mono); color: var(--muted); font-weight: 400; }
+.voice-range input { width: 100%; min-height: max(var(--target), 44px); accent-color: var(--accent-fill); }
+.voice-desc, .voice-when, .voice-status { font-size: var(--fs-sm); max-width: var(--measure); }
+.voice-status { min-height: 1.5em; color: var(--ink); }
+.voice-status.error { color: var(--error); }
+.voice-panel .action { justify-self: start; }
+
 .notes { border: 1px solid var(--line); border-radius: var(--radius-2); background: var(--surface); }
 .notes summary { min-height: max(var(--target), 44px); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-4); cursor: pointer; font-weight: 600; }
 .notes-list { display: grid; gap: var(--space-1); padding: 0 var(--space-4) var(--space-2); }

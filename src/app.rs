@@ -157,6 +157,11 @@ const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
     ),
     ("/voice-past.js", JS, include_bytes!("../web/voice-past.js")),
     (
+        "/voice-voices.js",
+        JS,
+        include_bytes!("../web/voice-voices.js"),
+    ),
+    (
         "/voice-worklet.js",
         JS,
         include_bytes!("../web/voice-worklet.js"),

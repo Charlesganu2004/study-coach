@@ -12,6 +12,7 @@
   <script src="/voice-live.js" defer></script>
   <script src="/voice-relay.js" defer></script>
   <script src="/voice-past.js" defer></script>
+  <script src="/voice-voices.js" defer></script>
 </head>
 <body data-state="idle">
   <main class="room" id="room" aria-labelledby="room-title">
@@ -51,6 +52,31 @@
         <p id="notice-text"></p>
         <button id="notice-action" class="action" type="button" hidden></button>
       </div>
+
+      <section id="voice-panel" class="voice-panel" aria-labelledby="voice-title" hidden>
+        <h2 id="voice-title">Tutor voice</h2>
+        <div id="voice-live" class="voice-fields" hidden>
+          <label for="live-voice">Choose the tutor's voice</label>
+          <select id="live-voice" aria-describedby="live-voice-desc voice-when"></select>
+          <p id="live-voice-desc" class="muted voice-desc"></p>
+        </div>
+        <div id="voice-relay" class="voice-fields" hidden>
+          <label for="relay-voice">Choose the tutor's voice</label>
+          <select id="relay-voice" aria-describedby="voice-when"></select>
+          <div class="voice-range">
+            <label for="relay-rate">Speed <output id="relay-rate-out" for="relay-rate">1.0</output></label>
+            <input id="relay-rate" type="range" min="0.5" max="2" step="0.1" value="1">
+          </div>
+          <div class="voice-range">
+            <label for="relay-pitch">Pitch <output id="relay-pitch-out" for="relay-pitch">1.0</output></label>
+            <input id="relay-pitch" type="range" min="0" max="2" step="0.1" value="1">
+          </div>
+          <button id="relay-sample" class="action" type="button">Hear a sample</button>
+        </div>
+        <p id="voice-when" class="muted voice-when"></p>
+        <p id="voice-status" class="voice-status" role="status"></p>
+        <button id="voice-restart" class="action" type="button" hidden>Restart with this voice</button>
+      </section>
 
       <details id="notes" class="notes">
         <summary>Notes the tutor can use <span id="notes-summary" class="muted">none</span></summary>

@@ -133,7 +133,7 @@
     }
   }
 
-  const ui = { api, setState, notice, caption, saveTurns, notes: chosenNotes, options: () => room.options };
+  const ui = { api, setState, notice, caption, saveTurns, notes: chosenNotes, options: () => room.options, restart: () => restartSession() };
   window.voiceRoom.ui = ui;
 
   function refreshControls() {
@@ -151,6 +151,7 @@
     $('hands-free-hint').textContent = caps.handsFreeHint || 'Just talk. The tutor answers when you stop.';
     $('end').hidden = !room.active || room.mode !== 'push-to-talk';
     if (caps.note && !room.active && $('notice').hidden) notice('', caps.note);
+    window.voiceRoom.voices.sessionChanged(room.active, room.engine ? room.engine.id : null);
   }
 
   function ended(reason) {
@@ -175,6 +176,7 @@
     $('engine-leaves').textContent = id === 'relay' && room.engine.dictationOnly()
       ? room.options.dictation.leaves
       : info.leaves;
+    window.voiceRoom.voices.show(id);
   }
 
   // True when the learner left or stopped the room while a session was still opening.
@@ -241,6 +243,15 @@
     await room.engine.stop();
     setState('idle');
     refreshControls();
+  }
+
+  // Ends the open session and starts the same kind again, for a change that only a new session
+  // can carry, such as the Gemini Live voice.
+  async function restartSession() {
+    const mode = room.mode;
+    if (!room.active || !mode) return false;
+    await stopSession();
+    return startSession(mode);
   }
 
   async function holdStart() {

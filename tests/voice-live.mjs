@@ -31,9 +31,11 @@ try {
   await context.addInitScript(trackMicrophone);
   let sessionGate = null;
   const sessionRequests = [];
-  const setupFor = (mode, instruction) => ({ setup: {
+  // The voice in the setup message is the one the real service has saved, read from its options,
+  // so the stand-in socket sees what the page's picker chose.
+  const setupFor = (mode, instruction, voice) => ({ setup: {
     model: 'models/gemini-3.8-live',
-    generationConfig: { responseModalities: ['AUDIO'] },
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
     systemInstruction: { parts: [{ text: instruction }] },
     realtimeInputConfig: { automaticActivityDetection: mode === 'push-to-talk' ? { disabled: true } : { silenceDurationMs: 700 } },
     inputAudioTranscription: {},
@@ -44,10 +46,12 @@ try {
     const request = JSON.parse(route.request().postData());
     sessionRequests.push(request);
     if (sessionGate) await sessionGate;
+    const voice = (await harness.api('/api/voice/options')).engines[0].voice;
     await route.fulfill({ json: {
       engine: 'gemini-live', mode: request.mode, model: 'gemini-3.8-live', url: live.address, token: live.token,
       expires_at: Math.floor(Date.now() / 1000) + 1200, session_seconds: 900,
-      setup: setupFor(request.mode, 'You are a patient voice tutor for anyone who studies.'),
+      voice,
+      setup: setupFor(request.mode, 'You are a patient voice tutor for anyone who studies.', voice),
       notes: { shared: request.source_ids ? request.source_ids.length : 0, trimmed: false },
     } });
   });
@@ -256,13 +260,77 @@ try {
   assert.equal(await frame.locator('#notes-summary').innerText(), '1 chosen');
   check('only ticked notes are named in the session request');
 
+  // The Tutor voice panel: the service's table of voices, the saved choice, and the restart offer.
+  const panel = frame.locator('#voice-panel');
+  const picker = frame.locator('#live-voice');
+  assert.equal(await panel.isVisible(), true);
+  assert.equal(await frame.locator('#voice-title').innerText(), 'Tutor voice');
+  assert.equal(await frame.locator('#voice-relay').isHidden(), true, 'the relay controls are hidden for live voice');
+  assert.equal(await frame.locator('#relay-sample').isHidden(), true, 'no sample button where sampling costs a session');
+  assert.equal(await picker.locator('option').count(), 30);
+  assert.equal(await picker.inputValue(), 'Kore');
+  assert.equal(await picker.locator('option[value="Kore"]').innerText(), 'Kore, firm');
+  assert.match(await frame.locator('#live-voice-desc').innerText(), /^Kore sounds firm\./);
+  assert.match(await frame.locator('#voice-when').innerText(), /from your next session/);
+  assert.equal(await frame.locator('#voice-restart').isHidden(), true);
+  check('the panel lists the thirty voices, preselects Kore and says when a change takes effect');
+
+  const before = live.sessions.length;
+  await picker.selectOption('Puck');
+  await frame.locator('#voice-status').filter({ hasText: /^Saved\. Puck will speak from your next session/ }).waitFor();
+  assert.equal((await harness.api('/api/voice/options')).engines[0].voice, 'Puck');
+  assert.equal(live.sessions.length, before, 'changing the voice does not touch the open session');
+  const restart = frame.locator('#voice-restart');
+  await restart.waitFor();
+  assert.equal(await restart.innerText(), 'Restart with this voice');
+  await restart.click();
+  await waitFor(() => live.sessions.length === before + 1, 'the restarted session');
+  const puck = live.current();
+  await waitFor(() => puck.setup, 'the setup message with the new voice');
+  assert.equal(puck.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Puck');
+  await waitForState(frame, 'Listening');
+  assert.equal(await restart.isHidden(), true, 'the offer goes away once the session uses the voice');
+  await frame.locator('#voice-status').filter({ hasText: 'The tutor now speaks with Puck.' }).waitFor();
+  check('a mid-session change offers "Restart with this voice" and the new session carries it to the socket');
+
+  await picker.focus();
+  await page.keyboard.press('ArrowDown');
+  await frame.locator('#voice-status').filter({ hasText: /^Saved\./ }).waitFor();
+  const byKeyboard = await picker.inputValue();
+  assert.notEqual(byKeyboard, 'Puck');
+  assert.equal((await harness.api('/api/voice/options')).engines[0].voice, byKeyboard);
+  assert.equal(await picker.evaluate(node => node === document.activeElement), true);
+  assert.notEqual(await picker.evaluate(node => getComputedStyle(node).outlineStyle), 'none', 'the focus ring is visible');
+  check('the picker works from the keyboard and shows a focus ring');
+
+  await context.route('**/api/voice/settings', route => route.fulfill({ status: 400, json: { error: 'That voice is not one the tutor can speak with. Choose one from the list.' } }));
+  await picker.selectOption('Zephyr');
+  await frame.locator('#voice-status.error').filter({ hasText: /not one the tutor can speak with/ }).waitFor();
+  assert.equal(await picker.inputValue(), byKeyboard, 'a refused choice puts the picker back');
+  await context.unroute('**/api/voice/settings');
+  check('a refused voice shows the sentence and keeps the saved one');
+
+  await picker.selectOption('Puck');
+  await frame.locator('#voice-status').filter({ hasText: /^Saved\./ }).waitFor();
+  await page.reload();
+  frame = await voiceFrame(page);
+  current.frame = frame;
+  await frame.locator('#engine-name').filter({ hasText: 'Gemini Live' }).waitFor();
+  assert.equal(await frame.locator('#live-voice').inputValue(), 'Puck', 'the choice survived a reload');
+  await frame.locator('#hands-free').click();
+  await waitFor(() => live.sessions.length === before + 2, 'a session after the reload');
+  await waitForState(frame, 'Listening');
+  await waitFor(() => live.current().setup, 'the setup message after the reload');
+  assert.equal(live.current().setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Puck');
+  check('the choice survives a reload and reaches the next session');
+
   // Layout: phone to 5K, light and dark, motion settings, 44 px targets.
   for (const [width, height] of [[360, 740], [768, 1024], [1440, 1000], [2560, 1440], [5120, 1440]]) {
     await page.setViewportSize({ width, height });
     await frame.waitForTimeout(150);
     assert.equal(await overflowing(frame), false, `the room fits at ${width}`);
     assert.equal(await overflowing(page), false, `the page fits at ${width}`);
-    for (const id of ['#talk', '#hands-free']) {
+    for (const id of ['#talk', '#hands-free', '#live-voice']) {
       const box = await frame.locator(id).boundingBox();
       assert.ok(box.height >= 44 && box.width >= 44, `${id} is at least 44 px at ${width}`);
     }
