@@ -489,7 +489,7 @@ mod tests {
         let fake = Fake::new(&[(
             "https://openrouter.ai/api/v1/models",
             200,
-            r#"{"data":[{"id":"google/gemma-4-31b-it:free","context_length":262144},{"id":"vendor/paid","context_length":8000}]}"#,
+            r#"{"data":[{"id":"google/gemma-4-31b-it:free","context_length":262144},{"id":"vendor/paid-70b","context_length":8000}]}"#,
         )]);
         let models = list_models(
             &|request: &Request<'_>| fake.fetch(request),

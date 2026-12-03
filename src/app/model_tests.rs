@@ -563,7 +563,7 @@ fn refresh_finds_a_local_runtime_and_lists_models_under_saved_keys() {
             (
                 "https://openrouter.ai/api/v1/models",
                 200,
-                json!({"data":[{"id":"a/free-model:free","context_length":32768},{"id":"c/paid-model","context_length":8000}]})
+                json!({"data":[{"id":"a/free-8b:free","context_length":32768},{"id":"c/paid-70b","context_length":8000}]})
                     .to_string(),
             ),
             (
@@ -605,14 +605,14 @@ fn refresh_finds_a_local_runtime_and_lists_models_under_saved_keys() {
     assert_eq!(local["origin"], "discovered");
     assert_eq!(local["location"], "this-pc");
     assert_eq!(local["state"], "ready");
-    let free = model(&body, "found-openrouter-a/free-model:free");
+    let free = model(&body, "found-openrouter-a/free-8b:free");
     assert_eq!(free["location"], "cloud");
     assert_eq!(free["context_window"], 32768);
     assert!(body["models"]
         .as_array()
         .unwrap()
         .iter()
-        .all(|model| model["id"] != "found-openrouter-c/paid-model"));
+        .all(|model| model["id"] != "found-openrouter-c/paid-70b"));
     // Nothing is added from, or even asked of, a service that may bill.
     assert!(asked
         .lock()
@@ -623,7 +623,7 @@ fn refresh_finds_a_local_runtime_and_lists_models_under_saved_keys() {
     // A found model uses the key of the saved connection it was found under.
     let pool = app.model_pool();
     assert_eq!(
-        pool.keys["found-openrouter-a/free-model:free"],
+        pool.keys["found-openrouter-a/free-8b:free"],
         KeySource::Connection(router_id.clone())
     );
     assert_eq!(pool.keys["found-ollama-llama3.2:3b"], KeySource::None);
@@ -634,7 +634,7 @@ fn refresh_finds_a_local_runtime_and_lists_models_under_saved_keys() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|meter| meter["id"] == "found-openrouter-a/free-model:free")
+        .find(|meter| meter["id"] == "found-openrouter-a/free-8b:free")
         .unwrap();
     assert_eq!(meter["requests"]["basis"], "provider");
     assert_eq!(meter["requests"]["remaining"], 40);

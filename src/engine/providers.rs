@@ -630,6 +630,106 @@ fn is_chat_id(id: &str) -> bool {
             .any(|word| NOT_CHAT_WORDS.contains(&word))
 }
 
+/// Text inside a cloud model id that names a family of chat models. A cloud list also holds
+/// vision encoders, extractors and other tools that no refusal table can name in full, so a
+/// cloud model is admitted only when its id carries a parameter size (see `has_size_word`)
+/// or one of these family names. Models on this PC are not filtered this way.
+const CHAT_FAMILIES: [&str; 40] = [
+    "llama",
+    "nemotron",
+    "qwen",
+    "qwq",
+    "gemma",
+    "gemini",
+    "mistral",
+    "mixtral",
+    "ministral",
+    "codestral",
+    "devstral",
+    "magistral",
+    "kimi",
+    "deepseek",
+    "gpt",
+    "phi",
+    "granite",
+    "command",
+    "glm",
+    "hermes",
+    "claude",
+    "grok",
+    "minimax",
+    "olmo",
+    "smollm",
+    "falcon",
+    "jamba",
+    "solar",
+    "yi-",
+    "dbrx",
+    "arctic",
+    "nova",
+    "sonar",
+    "allam",
+    "ernie",
+    "hunyuan",
+    "internlm",
+    "openrouter/",
+    "compound",
+    "step-",
+];
+
+/// Whether an id has a word that reads as a parameter size: "27b", "3b", "a55b", "e4b",
+/// "7.2b" or "8x7b" (the id is split at anything that is not a letter or digit, so "3.5"
+/// is the two words "3" and "5").
+fn has_size_word(lower: &str) -> bool {
+    lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|word| {
+            let word = word
+                .strip_prefix('a')
+                .or_else(|| word.strip_prefix('e'))
+                .unwrap_or(word);
+            let Some(count) = word.strip_suffix('b') else {
+                return false;
+            };
+            let mut parts = count.splitn(2, 'x');
+            let first = parts.next().unwrap_or("");
+            let all_digits =
+                |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+            all_digits(first) && parts.next().is_none_or(all_digits)
+        })
+}
+
+/// Whether the entry's own `type`, `model_type` or `task` says it is a chat model. The
+/// provider's word decides before the name does.
+fn entry_says_chat(entry: &Value) -> bool {
+    ["type", "model_type", "task"].iter().any(|field| {
+        entry
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|text| {
+                let lower = text.to_ascii_lowercase();
+                ["chat", "llm", "vlm", "text-generation", "language"]
+                    .iter()
+                    .any(|part| lower.contains(part))
+            })
+    })
+}
+
+/// Only the cloud services this app knows are filtered by the look of the id. A service the
+/// learner typed in by hand (`Other`) and every runtime on this PC list what the learner chose.
+fn is_filtered_by_name(kind: ProviderKind) -> bool {
+    !kind.on_this_pc() && kind != ProviderKind::Other
+}
+
+/// Whether a cloud model looks like one that can chat: the provider says so, or the id has
+/// a parameter size or names a chat family.
+fn looks_like_chat(id: &str, entry: &Value) -> bool {
+    let lower = id.to_ascii_lowercase();
+    entry_says_chat(entry)
+        || has_size_word(&lower)
+        || CHAT_FAMILIES.iter().any(|family| lower.contains(family))
+}
+
 /// Whether a model-list entry says, in its own fields, that the model cannot chat: a `type`
 /// that is not a language model, `active: false`, or output modalities without text. What the
 /// provider says wins over the name patterns above; vision-language chat models take images
@@ -761,6 +861,7 @@ pub fn parse_model_list(kind: ProviderKind, body: &Value) -> Option<Vec<ListedMo
         if id.is_empty()
             || id.len() > 256
             || !is_chat_id(id)
+            || (is_filtered_by_name(kind) && !looks_like_chat(id, entry))
             || entry_cannot_chat(entry)
             || (kind == ProviderKind::Ollama && is_forwarded_by_ollama(id, entry))
             || models.iter().any(|model| model.id == id)
@@ -1759,6 +1860,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cloud_model_needs_a_size_or_a_chat_family_but_one_on_this_pc_does_not() {
+        let body = r#"{"data":[{"id":"vendor/mystery-model"},{"id":"vendor/mystery-chat","type":"chat"},{"id":"vendor/mystery-embed","type":"chat"}]}"#;
+        let ids = |kind| -> Vec<String> { list(kind, body).into_iter().map(|m| m.id).collect() };
+        assert_eq!(ids(ProviderKind::Nvidia), ["vendor/mystery-chat"]);
+        assert_eq!(
+            ids(ProviderKind::Ollama),
+            ["vendor/mystery-model", "vendor/mystery-chat"]
+        );
+    }
+
+    #[test]
     fn discovery_keeps_chat_models_and_refuses_the_rest() {
         let wrong = [
             "canopylabs/orpheus-arabic-saudi",
@@ -1766,6 +1878,7 @@ mod tests {
             "nvidia/ising-calibration-1.5-31b",
             "bigcode/starcoder2-15b",
             "fastino/gliner2-pii",
+            "nvidia/nvclip",
         ];
         let right = [
             "qwen/qwen3.8-27b",
@@ -1776,6 +1889,7 @@ mod tests {
             "google/gemma-3-12b-it",
             "mistralai/mistral-large-4-1t-a52b",
             "moonshotai/kimi-k3.1-pro",
+            "nvidia/nemotron-3.5-bolt-e4b",
         ];
         let body = |ids: &[&str]| {
             let entries: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}"}}"#)).collect();
@@ -1829,9 +1943,9 @@ mod tests {
             ProviderKind::OpenRouter,
             r#"{"data":[
               {"id":"nvidia/nemotron-3-ultra-550b-a55b:free","context_length":1000000,"pricing":{"prompt":"0"}},
-              {"id":"anthropic/some-paid-model","context_length":200000,"top_provider":{"context_length":100000}},
+              {"id":"anthropic/claude-paid-model","context_length":200000,"top_provider":{"context_length":100000}},
               {"id":"openrouter/free","context_length":200000},
-              {"id":"vendor/other","top_provider":{"context_length":32000}}]}"#,
+              {"id":"vendor/other-70b","top_provider":{"context_length":32000}}]}"#,
         );
         assert_eq!(
             models,
@@ -1841,9 +1955,9 @@ mod tests {
                     Some(1_000_000),
                     Some(true)
                 ),
-                model("anthropic/some-paid-model", Some(200_000), Some(false)),
+                model("anthropic/claude-paid-model", Some(200_000), Some(false)),
                 model("openrouter/free", Some(200_000), Some(true)),
-                model("vendor/other", Some(32_000), Some(false)),
+                model("vendor/other-70b", Some(32_000), Some(false)),
             ]
         );
     }
