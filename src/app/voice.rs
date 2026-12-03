@@ -26,6 +26,7 @@ const VOICE_PREFIX: char = 'v';
 
 const GEMINI_LEAVES: &str = "While the room is open, your voice and the tutor's replies travel to Google. Your notes go too, but only the ones you tick.";
 const RELAY_LEAVES: &str = "Your browser turns your speech into text. Depending on the browser, that step may use its maker's speech service. The text, and any notes you tick, go to the model that answers.";
+const STUDIO_LEAVES: &str = "Each sentence the tutor says goes to Groq to be turned into sound, and the sound is played and then dropped. It is never saved.";
 const DICTATION_LEAVES: &str = "Each recording you make goes to Groq to be turned into text, then it is deleted from this computer.";
 
 /// The saved Gemini Live voice, or the default when settings.json names none or names one the
@@ -362,7 +363,10 @@ impl App {
             {"id":"relay","label":"Relay","ready":relay,
              "reason":(!relay).then_some("No model is ready yet. Add a free one in Models, then come back."),
              "summary":"Your browser listens, the tutor writes an answer, and your browser reads it aloud.",
-             "leaves":RELAY_LEAVES},
+             "leaves":RELAY_LEAVES,
+             "studio":{"ready":dictation,"voices":live::STUDIO_VOICES,
+              "reason":(!dictation).then_some("Studio voices need a Groq connection. Add one in Models: you paste a key, which is a private code from Groq, and it stays on this computer."),
+              "leaves":STUDIO_LEAVES}},
         ]);
         let default = ["gemini-live", "relay"]
             .into_iter()
@@ -539,6 +543,59 @@ impl App {
             end -= 1;
         }
         Ok(json!({"text": &text[..end]}))
+    }
+
+    /// POST /api/voice/speak: one short piece of the tutor's reply spoken with a studio voice.
+    /// `url` is the text to speech service. The sound goes back to the page and is never kept.
+    pub(super) fn voice_speak(&mut self, body: &Value, url: &str) -> Result<Value, (u16, String)> {
+        let text = body["text"].as_str().map_or("", str::trim);
+        if text.is_empty() || text.chars().count() > live::MAX_SPEAK_CHARS {
+            return Err((
+                400,
+                format!(
+                    "Send between 1 and {} characters to speak at a time.",
+                    live::MAX_SPEAK_CHARS
+                ),
+            ));
+        }
+        let voice = body["voice"]
+            .as_str()
+            .filter(|voice| live::STUDIO_VOICES.contains(voice))
+            .ok_or((
+                400,
+                "That is not one of the studio voices. Choose one from the list.".to_owned(),
+            ))?
+            .to_owned();
+        if self.contains_secret(text) {
+            return Err((
+                400,
+                "A configured credential cannot be spoken aloud.".into(),
+            ));
+        }
+        let key = self.groq_key().ok_or((
+            400,
+            "Studio voices need a saved Groq connection. Add one in Models first.".to_owned(),
+        ))?;
+        let now = unix_now();
+        let started = std::time::Instant::now();
+        let sound = live::speak(url, &key, text, &voice, now)
+            .map_err(|failure| self.voice_failure(&failure, "Groq"))?;
+        self.usage.record(&UsageEvent {
+            at: now,
+            task: Task::VoiceTurn,
+            model_id: live::SPEAK_MODEL.to_owned(),
+            input_tokens: crate::engine::types::estimate_tokens(text.len()),
+            output_tokens: 0,
+            ms: started.elapsed().as_secs_f64() * 1000.0,
+            outcome: "ok",
+            reason: None,
+        });
+        self.save_engine().map_err(|error| (500, error))?;
+        Ok(json!({
+            "audio_base64": live::encode_base64(&sound),
+            "mime": "audio/wav",
+            "voice": voice,
+        }))
     }
 
     /// GET /api/conversations: the saved conversations, newest first, without their words.

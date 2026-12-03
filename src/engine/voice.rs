@@ -19,6 +19,18 @@ pub const TOKEN_BASE: &str = "https://generativelanguage.googleapis.com";
 /// Groq speech to text, as the research lists it.
 pub const TRANSCRIBE_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
 pub const TRANSCRIBE_MODEL: &str = "whisper-large-v3-turbo";
+/// Groq text to speech (research/speech.md, verified 2026-12-01 against
+/// https://console.groq.com/docs/text-to-speech and
+/// https://console.groq.com/docs/text-to-speech/orpheus): one request speaks at most 200
+/// characters, and `response_format` is always sent because the two Groq pages disagree on the
+/// default.
+pub const SPEAK_URL: &str = "https://api.groq.com/openai/v1/audio/speech";
+pub const SPEAK_MODEL: &str = "canopylabs/orpheus-v1-english";
+/// The six English voices of that model.
+pub const STUDIO_VOICES: [&str; 6] = ["autumn", "diana", "hannah", "austin", "daniel", "troy"];
+/// The most characters one spoken request may carry.
+pub const MAX_SPEAK_CHARS: usize = 200;
+const MAX_SPEECH_BYTES: usize = 8 * 1024 * 1024;
 /// An audio-only session lasts 15 minutes at most (aistudio.google.com/docs/live-api/
 /// session-management, checked 2026-12-02).
 pub const SESSION_SECONDS: u64 = 900;
@@ -250,6 +262,31 @@ pub fn setup_message(push_to_talk: bool, instruction: &str, voice: &str) -> Valu
     }})
 }
 
+/// Writes bytes as standard base64 with padding.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let first = u32::from(group[0]);
+        let second = group.get(1).copied().map_or(0, u32::from);
+        let third = group.get(2).copied().map_or(0, u32::from);
+        let joined = (first << 16) | (second << 8) | third;
+        text.push(char::from(DIGITS[(joined >> 18) as usize & 63]));
+        text.push(char::from(DIGITS[(joined >> 12) as usize & 63]));
+        text.push(if group.len() > 1 {
+            char::from(DIGITS[(joined >> 6) as usize & 63])
+        } else {
+            '='
+        });
+        text.push(if group.len() > 2 {
+            char::from(DIGITS[joined as usize & 63])
+        } else {
+            '='
+        });
+    }
+    text
+}
+
 /// Decodes standard base64 with or without padding.
 pub fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
     let invalid = || "The recording could not be read. Record it again.".to_owned();
@@ -341,6 +378,31 @@ pub fn transcribe(
         .ok_or(Failure::ProviderError(reply.meta.status))
 }
 
+/// Speaks one short piece of text with one of the studio voices and returns the sound as a
+/// WAV file. The sound stays in memory; nothing is written to disk.
+pub fn speak(url: &str, key: &str, text: &str, voice: &str, now: u64) -> Result<Vec<u8>, Failure> {
+    let body = json!({
+        "model": SPEAK_MODEL,
+        "input": text,
+        "voice": voice,
+        "response_format": "wav",
+    });
+    let request = Request::post(url, &body)
+        .with_key(Some(key))
+        .with_timeout(60)
+        .with_max_response_bytes(MAX_SPEECH_BYTES);
+    let reply = transport::send(&request)?;
+    if let Some(failure) =
+        providers::classify_failure(ProviderKind::Groq, &reply.meta, &reply.body, now)
+    {
+        return Err(failure);
+    }
+    if reply.body.len() < 44 || !reply.body.starts_with(b"RIFF") {
+        return Err(Failure::ProviderError(reply.meta.status));
+    }
+    Ok(reply.body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +449,24 @@ mod tests {
         assert!(decode_base64("aGVsbG8===").is_err());
         assert!(decode_base64("a").is_err());
         assert!(decode_base64("aGVs-G8=").is_err());
+    }
+
+    #[test]
+    fn base64_is_written_with_padding_and_reads_back() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode_base64(&encode_base64(&bytes)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn the_studio_voices_are_the_six_english_ones() {
+        assert_eq!(STUDIO_VOICES.len(), 6);
+        assert!(STUDIO_VOICES.contains(&"autumn") && STUDIO_VOICES.contains(&"troy"));
+        assert_eq!(SPEAK_MODEL, "canopylabs/orpheus-v1-english");
+        assert_eq!(MAX_SPEAK_CHARS, 200);
     }
 
     #[test]

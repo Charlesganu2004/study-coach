@@ -825,6 +825,7 @@ impl App {
                     "/api/voice/transcribe",
                     "/api/voice/transcript",
                     "/api/voice/settings",
+                    "/api/voice/speak",
                 ]
                 .contains(&path) =>
             {
@@ -866,6 +867,7 @@ impl App {
                     }
                     "/api/voice/transcript" => self.voice_transcript(&body),
                     "/api/voice/settings" => self.save_voice_settings(&body),
+                    "/api/voice/speak" => self.voice_speak(&body, voice_engine::SPEAK_URL),
                     "/api/export/docx" => {
                         if self.contains_secret(&body.to_string()) {
                             return Response::error(

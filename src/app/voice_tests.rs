@@ -343,6 +343,7 @@ fn the_access_guard_covers_every_voice_route() {
         ("POST", "/api/voice/transcribe"),
         ("POST", "/api/voice/transcript"),
         ("POST", "/api/voice/settings"),
+        ("POST", "/api/voice/speak"),
         ("GET", "/voice"),
     ] {
         let attempts: [(&str, BTreeMap<String, String>); 4] = [
@@ -1218,5 +1219,134 @@ fn a_saved_voice_the_table_no_longer_holds_falls_back_to_the_default_and_is_chec
         .as_str()
         .unwrap()
         .contains("Choose another voice"));
+    finish(app);
+}
+
+fn wav_stand_in() -> String {
+    format!("RIFF{}WAVEdata", "0".repeat(60))
+}
+
+#[test]
+fn the_options_say_whether_studio_voices_are_ready() {
+    let mut app = test_app();
+    let (_, body) = call(&mut app, "GET", "/api/voice/options", None);
+    let studio = &body["engines"][1]["studio"];
+    assert_eq!(studio["ready"], false);
+    assert!(studio["reason"]
+        .as_str()
+        .unwrap()
+        .contains("Groq connection"));
+    assert_eq!(
+        studio["voices"],
+        json!(["autumn", "diana", "hannah", "austin", "daniel", "troy"])
+    );
+    connect(&mut app, "My Groq", GROQ_ADDRESS);
+    let (_, body) = call(&mut app, "GET", "/api/voice/options", None);
+    assert_eq!(body["engines"][1]["studio"]["ready"], true);
+    assert!(!body.to_string().contains(TEST_KEY));
+    finish(app);
+}
+
+#[test]
+fn a_studio_voice_speaks_one_short_piece_and_keeps_no_sound() {
+    let sound = wav_stand_in();
+    let service = Fake::start(200, &sound);
+    let url = format!("{}/openai/v1/audio/speech", service.base);
+    let mut app = test_app();
+    let request = json!({"text":" The heart has four chambers. ","voice":"autumn"});
+
+    let none = app.voice_speak(&request, &url).unwrap_err();
+    assert_eq!(none.0, 400);
+    assert!(none.1.contains("Groq connection"));
+
+    connect(&mut app, "My Groq", GROQ_ADDRESS);
+    let spoken = app.voice_speak(&request, &url).unwrap();
+    assert_eq!(spoken["mime"], "audio/wav");
+    assert_eq!(spoken["voice"], "autumn");
+    assert_eq!(
+        voice_engine::decode_base64(spoken["audio_base64"].as_str().unwrap()).unwrap(),
+        sound.as_bytes()
+    );
+    assert!(!spoken.to_string().contains(TEST_KEY));
+    let seen = service.requests();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].starts_with("POST /openai/v1/audio/speech "));
+    assert!(seen[0]
+        .to_ascii_lowercase()
+        .contains(&format!("authorization: bearer {TEST_KEY}")));
+    assert!(seen[0].contains(r#""model":"canopylabs/orpheus-v1-english""#));
+    assert!(seen[0].contains(r#""voice":"autumn""#));
+    assert!(seen[0].contains(r#""response_format":"wav""#));
+    assert!(seen[0].contains(r#""input":"The heart has four chambers.""#));
+    assert!(leftovers(&app.directory).is_empty());
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    assert_eq!(usage["recent"][0]["task"], "voice");
+    assert_eq!(
+        usage["recent"][0]["model_id"],
+        "canopylabs/orpheus-v1-english"
+    );
+    assert_eq!(usage["recent"][0]["outcome"], "ok");
+    assert!(!usage.to_string().contains(TEST_KEY));
+    finish(app);
+}
+
+#[test]
+fn studio_speech_refuses_long_text_unknown_voices_and_secrets_with_a_sentence() {
+    let service = Fake::start(200, &wav_stand_in());
+    let url = format!("{}/openai/v1/audio/speech", service.base);
+    let mut app = test_app();
+    connect(&mut app, "My Groq", GROQ_ADDRESS);
+    let long = "a".repeat(201);
+    let exact = "b".repeat(200);
+    for (request, expected) in [
+        (
+            json!({"text":long,"voice":"autumn"}),
+            "between 1 and 200 characters",
+        ),
+        (
+            json!({"text":"   ","voice":"autumn"}),
+            "between 1 and 200 characters",
+        ),
+        (json!({"voice":"autumn"}), "between 1 and 200 characters"),
+        (
+            json!({"text":"Hi.","voice":"nobody"}),
+            "not one of the studio voices",
+        ),
+        (json!({"text":"Hi."}), "not one of the studio voices"),
+        (json!({"text":TEST_KEY,"voice":"autumn"}), "credential"),
+    ] {
+        let (status, message) = app.voice_speak(&request, &url).unwrap_err();
+        assert_eq!(status, 400, "{request}");
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(app
+        .voice_speak(&json!({"text":exact,"voice":"troy"}), &url)
+        .is_ok());
+    assert_eq!(
+        service.requests().len(),
+        1,
+        "refused text never left the computer"
+    );
+    finish(app);
+}
+
+#[test]
+fn a_refused_or_unreadable_studio_reply_is_a_plain_sentence_and_not_counted() {
+    let mut app = test_app();
+    connect(&mut app, "My Groq", GROQ_ADDRESS);
+    let request = json!({"text":"Hello there.","voice":"diana"});
+    for (status, body) in [
+        (429, r#"{"error":{"message":"slow down"}}"#),
+        (200, "not sound"),
+    ] {
+        let service = Fake::start(status, body);
+        let url = format!("{}/openai/v1/audio/speech", service.base);
+        let (code, message) = app.voice_speak(&request, &url).unwrap_err();
+        assert_eq!(code, 502);
+        assert!(message.contains("Groq"), "{message}");
+        assert!(!message.contains(TEST_KEY));
+    }
+    let (_, usage) = call(&mut app, "GET", "/api/usage", None);
+    assert!(usage["recent"].as_array().unwrap().is_empty());
     finish(app);
 }
