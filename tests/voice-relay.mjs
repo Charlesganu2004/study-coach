@@ -239,6 +239,96 @@ try {
     assert.equal(await overflowing(frame), false, `the room fits at ${width}`);
     await page.screenshot({ path: path.join(evidence, `voice-relay-${width}.png`) });
   }
+  // The tutor's voice in the browser: voices that arrive late, grouped by language, speed and pitch,
+  // a spoken sample, and a saved choice that the device may no longer have.
+  const injected = 'Anna <b>bold</b> <img src=x onerror=window.__injected=1>';
+  const voices = [
+    { name: 'Alex', lang: 'en-US', localService: true },
+    { name: 'Microsoft Jenny Online (Natural) - English (United States)', lang: 'en-US', localService: false },
+    { name: 'Hortense', lang: 'fr-FR', localService: true },
+    { name: injected, lang: 'de-DE', localService: true },
+  ];
+  const chosenVoice = await open({ recognition: true, lateVoices: true, voices });
+  const vf = chosenVoice.frame;
+  await vf.locator('#engine-name').filter({ hasText: 'Relay' }).waitFor();
+  assert.equal(await vf.locator('#voice-title').innerText(), 'Tutor voice');
+  assert.equal(await vf.locator('#voice-live').isHidden(), true, 'the live voice picker is hidden for the relay');
+  assert.match(await vf.locator('#voice-when').innerText(), /from the next sentence/);
+  assert.equal(await vf.locator('#relay-voice option').count(), 1, 'only the automatic choice before the voices arrive');
+  assert.equal(await vf.locator('#relay-sample').isVisible(), true);
+  await vf.evaluate(() => window.__speech.setVoices());
+  await vf.locator('#relay-voice option').nth(4).waitFor({ state: 'attached' });
+  const groups = await vf.locator('#relay-voice optgroup').evaluateAll(nodes => nodes.map(node => ({ label: node.label, names: Array.from(node.querySelectorAll('option')).map(option => option.textContent) })));
+  assert.match(groups[0].label, /^English/, 'the learner’s language comes first');
+  assert.match(groups[0].names[0], /^Microsoft Jenny Online \(Natural\).*\(online\)$/, 'a natural or online voice comes first in its group');
+  assert.equal(groups[0].names[1], 'Alex');
+  assert.deepEqual(groups.slice(1).map(group => group.label), ['French (France)', 'German (Germany)']);
+  assert.equal(groups[2].names[0], injected, 'a voice name is shown as plain text');
+  assert.equal(await vf.locator('#relay-voice b, #relay-voice img').count(), 0);
+  assert.equal(await vf.evaluate(() => window.__injected), undefined);
+  check('voices that arrive late are grouped by language with the learner’s language and natural voices first, shown as text');
+
+  await vf.locator('#relay-voice').selectOption('Alex');
+  await vf.locator('#relay-rate').fill('1.5');
+  await vf.locator('#relay-pitch').fill('0.8');
+  assert.equal(await vf.locator('#relay-rate-out').innerText(), '1.5');
+  await vf.locator('#voice-status').filter({ hasText: 'Saved in this browser.' }).waitFor();
+  await vf.locator('#relay-sample').click();
+  await vf.locator('#voice-status').filter({ hasText: /Playing a sample on this computer/ }).waitFor();
+  const sample = await vf.evaluate(() => window.__speech.utterances.at(-1));
+  assert.deepEqual({ voice: sample.voice, rate: sample.rate, pitch: sample.pitch, lang: sample.lang }, { voice: 'Alex', rate: 1.5, pitch: 0.8, lang: 'en-US' });
+  assert.match(sample.text, /study tutor/);
+  assert.equal(sample.text.length < 80, true, 'the sample is one short sentence');
+  assert.equal(await vf.evaluate(() => window.__speech.spoken.length), 1, 'only the sample was spoken');
+  check('Hear a sample speaks one short sentence with the chosen voice, speed and pitch');
+
+  await vf.locator('#hands-free').click();
+  await waitForState(vf, 'Listening');
+  await hear(vf, 'What is a chamber?', true);
+  await vf.locator('.line.tutor .said').filter({ hasText: 'Local demonstration fixture reply.' }).waitFor();
+  await waitForState(vf, 'Speaking');
+  const spoken = await vf.evaluate(() => window.__speech.utterances.slice(1));
+  assert.ok(spoken.length >= 2);
+  for (const utterance of spoken) assert.deepEqual({ voice: utterance.voice, rate: utterance.rate, pitch: utterance.pitch }, { voice: 'Alex', rate: 1.5, pitch: 0.8 });
+  check('the tutor’s sentences are spoken with the chosen voice, speed and pitch');
+
+  await chosenVoice.page.reload();
+  const again = await voiceFrame(chosenVoice.page);
+  await again.locator('#engine-name').filter({ hasText: 'Relay' }).waitFor();
+  await again.evaluate(() => window.__speech.setVoices());
+  await again.locator('#relay-voice option').nth(4).waitFor({ state: 'attached' });
+  assert.equal(await again.locator('#relay-voice').inputValue(), 'Alex', 'the choice is saved in this browser');
+  assert.equal(await again.locator('#relay-rate').inputValue(), '1.5');
+  assert.equal(await again.locator('#relay-pitch').inputValue(), '0.8');
+  assert.equal(await again.locator('#voice-status').innerText(), '');
+  check('the choice survives a reload');
+
+  await again.evaluate(() => window.localStorage.setItem('study-coach-relay-voice', JSON.stringify({ voice: 'Gone', rate: 1, pitch: 1 })));
+  await chosenVoice.page.reload();
+  const missing = await voiceFrame(chosenVoice.page);
+  await missing.evaluate(() => window.__speech.setVoices());
+  await missing.locator('#voice-status').filter({ hasText: /not on this device, so the automatic voice is used/ }).waitFor();
+  assert.equal(await missing.locator('#relay-voice').inputValue(), '');
+  await missing.locator('#relay-sample').click();
+  const fallback = await missing.evaluate(() => window.__speech.utterances.at(-1));
+  assert.equal(fallback.voice, null, 'a missing saved voice falls back to the automatic one');
+  assert.equal(fallback.lang, 'en-US');
+  check('a saved voice this device no longer has falls back to the automatic voice and says so');
+
+  for (const [width, height] of [[360, 740], [1440, 1000]]) {
+    await chosenVoice.page.setViewportSize({ width, height });
+    await missing.waitForTimeout(150);
+    assert.equal(await overflowing(missing), false, `the voice panel fits at ${width}`);
+    for (const id of ['#relay-voice', '#relay-rate', '#relay-pitch', '#relay-sample']) {
+      const box = await missing.locator(id).boundingBox();
+      assert.ok(box.height >= 44 && box.width >= 44, `${id} is at least 44 px at ${width}`);
+    }
+    await chosenVoice.page.screenshot({ path: path.join(evidence, `voice-relay-panel-${width}.png`) });
+  }
+  assert.deepEqual(chosenVoice.page.errors, []);
+  await chosenVoice.context.close();
+  check('the relay voice controls fit from 360 px and keep 44 px targets');
+
   assert.deepEqual(page.errors, []);
   await context.close();
   console.log(`PASS: ${checks.length} voice room relay checks (${checks.join('; ')}).`);

@@ -53,11 +53,28 @@ export function stubSpeech(options) {
     window.SpeechSynthesisUtterance = undefined;
     return;
   }
+  // `voices` lists the browser's voices; `lateVoices` leaves the list empty until setVoices is
+  // called, the way a browser that loads its voices after the page does.
+  const stored = (options.voices || [{ name: 'Stand-in voice', lang: 'en-US', localService: true }]).map(voice => ({ voiceURI: voice.name, ...voice }));
+  let current = options.lateVoices ? [] : stored;
+  const listeners = [];
+  state.utterances = [];
+  state.setVoices = next => {
+    current = (next || stored).map(voice => ({ voiceURI: voice.name, ...voice }));
+    for (const listener of listeners) listener({ type: 'voiceschanged' });
+  };
+  state.allVoices = stored;
   const synthesis = {
     speaking: false,
     pending: false,
-    getVoices: () => [{ name: 'Stand-in voice', lang: 'en-US', localService: true }],
-    speak(utterance) { state.spoken.push(utterance.text); state.queue.push(utterance); this.speaking = true; },
+    getVoices: () => current,
+    addEventListener(type, listener) { if (type === 'voiceschanged') listeners.push(listener); },
+    speak(utterance) {
+      state.spoken.push(utterance.text);
+      state.utterances.push({ text: utterance.text, voice: utterance.voice ? utterance.voice.name : null, lang: utterance.lang, rate: utterance.rate, pitch: utterance.pitch });
+      state.queue.push(utterance);
+      this.speaking = true;
+    },
     cancel() {
       state.cancelled += 1;
       const queued = state.queue.splice(0);

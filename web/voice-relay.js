@@ -100,13 +100,13 @@
       synth.cancel();
       const parts = sentences(text);
       const voice = pickVoice();
+      const chosen = window.voiceRoom.voices;
       let remaining = parts.length;
       if (!remaining) { ui.setState(idleState(), idleDetail()); return; }
       ui.setState('speaking');
       for (const part of parts) {
         const utterance = new SpeechSynthesisUtterance(part);
-        if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
-        else utterance.lang = navigator.language || 'en-US';
+        chosen.applyTo(utterance, voice);
         const done = () => {
           remaining -= 1;
           if (token === speakingToken && remaining === 0 && active) ui.setState(idleState(), idleDetail());
