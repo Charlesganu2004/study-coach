@@ -1000,6 +1000,6 @@ function initializeMotion() {
 initializeMotion();
 
 (async () => {
-  try { renderState(await api('/api/state')); await navigate(location.hash.slice(1), false, 'sync'); }
+  try { renderState(await api('/api/state')); await navigate(location.hash.slice(1), false, 'sync'); window.startDictation?.(); }
   catch (error) { $('connection-status').textContent = 'App unavailable'; message('global-error', error.message, true); }
 })();

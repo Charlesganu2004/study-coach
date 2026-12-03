@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/tutor.css">
   <link rel="stylesheet" href="/meters.css">
   <link rel="stylesheet" href="/models.css">
+  <link rel="stylesheet" href="/dictation.css">
   <script src="/navigation.js"></script>
   <script src="/guide.js" defer></script>
   <script src="/app.js" defer></script>
@@ -19,6 +20,10 @@
   <script src="/tutor.js" defer></script>
   <script src="/voice-page.js" defer></script>
   <script src="/materials.js" defer></script>
+  <script src="/dictation-key.js" defer></script>
+  <script src="/dictation-sound.js" defer></script>
+  <script src="/dictation.js" defer></script>
+  <script src="/dictation-settings.js" defer></script>
 </head>
 <body>
   <canvas id="depth-field" aria-hidden="true"></canvas>
@@ -276,6 +281,7 @@
           <section id="add-connection-panel" class="panel add-connection-panel" aria-labelledby="add-connection-heading" hidden><div class="section-heading"><h2 id="add-connection-heading">Add another compatible service</h2><button id="cancel-add-connection" class="text-button" type="button">Cancel</button></div><p class="muted connection-intro">Use any other service that works with the standard chat format. Which models you can use, and any charges, come from that service.</p><form id="add-connection-form" novalidate><div class="connection-form-grid"><div><label for="connection-provider">Service</label><select id="connection-provider"></select></div><div><label for="connection-name">Name</label><input id="connection-name" maxlength="80" placeholder="My study model" required></div><div><label for="connection-model">Model name</label><input id="connection-model" maxlength="256" placeholder="Copy the model name from your provider" required spellcheck="false"></div><div><label for="connection-endpoint">Service address</label><input id="connection-endpoint" type="url" maxlength="2048" placeholder="Paste the address your provider gave you" required spellcheck="false"></div><div class="connection-key-field"><label for="connection-key">API key <span id="connection-key-hint" class="key-state"></span></label><input id="connection-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="Paste a key for this connection"><p class="field-hint">A key is optional only for a model running on this computer. Remote endpoints require HTTPS.</p></div></div><button id="add-connection" class="button" type="submit">Save connection</button><div id="add-connection-message" role="status" hidden></div></form></section>
           <div class="settings-grid"><form id="settings-form" class="panel"><h2>Groq and NVIDIA keys</h2><p class="field-hint">Keys saved here also let Study Coach use the Groq and NVIDIA models that come with the app.</p><label for="groq-key">Groq API key <span id="groq-key-state" class="key-state"></span></label><input type="password" id="groq-key" autocomplete="new-password" spellcheck="false" placeholder="Paste a new key to save it" maxlength="4096"><p class="field-hint"><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer noopener">Get a Groq key ↗</a> · Select a free account. Leave blank to keep your saved key.</p><label for="nvidia-key">NVIDIA API key <span id="nvidia-key-state" class="key-state"></span></label><input type="password" id="nvidia-key" autocomplete="new-password" spellcheck="false" placeholder="Paste a new key to save it" maxlength="4096"><p class="field-hint"><a href="https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b" target="_blank" rel="noreferrer noopener">Get an NVIDIA key ↗</a> · Choose the free option when it asks how to use the model.</p><button class="button" id="save-settings" type="submit">Save keys</button><div id="settings-message" role="status" hidden></div></form><aside class="settings-notes"><h2>A few things to know.</h2><details open><summary>Free access has limits</summary><p>Free providers set limits on how much you can ask each day. Study Coach counts what you use, warns you before a model runs out, and moves to the next model by itself. This app does not enable billing, switch you to a paid plan, or guarantee free access forever.</p></details><details><summary>Where your keys live</summary><p id="key-location">In a private .env file in this app’s data folder.</p><p>This is a local credential file, not an encrypted vault. You can edit it after closing the app. Never share it.</p></details><details><summary>What leaves this computer</summary><p>When you ask, your question and saved source text go to the model that answers. Notes and history otherwise stay here. Do not submit private material unless you are comfortable with that provider’s terms.</p></details><details><summary>Need to study without a key?</summary><p>You can read and organize your notes here without a key. Answers need a model: add a free one above, or start one on this PC. No keyless cloud service is connected.</p></details></aside></div>
         </details>
+        <section id="dictation-settings" class="panel dictation-settings" aria-labelledby="dictation-heading"></section>
       </section>
 
     </main>

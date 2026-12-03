@@ -48,6 +48,22 @@ These run on your own computer. They cost no allowance, need no key and send not
 
 Not probed: Microsoft Foundry Local (its port changes every run) and the browser's own built-in model.
 
+## Listening on this PC
+
+Dictation (hold a key, speak, the words appear at the cursor) can turn speech into text on your own computer, so nothing you say leaves it. You start the server yourself, and the owner installs it personally: Study Coach installs, downloads and starts nothing. When you press **Look again** in the Dictation settings (and once when the app opens, and on **Refresh free models**), the app asks `127.0.0.1` only, with a plain `GET` and a one-second wait, whether a speech server is answering. It never sends audio during that look.
+
+A server counts when its transcription route, `/v1/audio/transcriptions`, answers a `GET` with "method not allowed" or "missing form" (HTTP 405, 422, 400 or 415), which shows that the route exists. The app then reads `GET /v1/models` and asks for the first model whose name contains whisper, parakeet, moonshine or transcri; with no list it asks for `whisper-1`. Your clips are then sent to `POST http://127.0.0.1:<port>/v1/audio/transcriptions` with no key, together with your language, a hint built from your note titles and the model name. If that server stops answering, the app says so and does not quietly send the clip to the cloud.
+
+| Server | Port probed | What the pages say | Source address | Checked |
+|---|---|---|---|---|
+| Speaches (MIT, OpenAI-compatible, faster-whisper, CPU or GPU) | 8000 | Its speech-to-text page sets `SPEACHES_BASE_URL` to `http://localhost:8000` and serves `/v1/audio/transcriptions`; models are Systran faster-whisper builds such as `Systran/faster-whisper-small`. Installation is Docker or `uv`; the pages fetched do not state Windows support, and no model size was found. | https://speaches.ai/usage/speech-to-text/ , https://github.com/speaches-ai/speaches | 2026-12-02 |
+| LocalAI | 8080 | Its README starts the server on port 8080 (`-p 8080:8080`). That it serves the OpenAI transcription route comes from a search summary of the Open WebUI documentation, not from a page fetched in full. | https://github.com/mudler/LocalAI , https://docs.openwebui.com/features/chat-conversations/audio/speech-to-text/self-hosted-stt.md | 2026-12-02 |
+| whisper.cpp server | not used | It also defaults to port 8080 but answers on `/inference`, not on the OpenAI route, so the route check above never accepts it. A small adapter would be needed. | https://github.com/ggml-org/whisper.cpp/tree/master/examples/server | 2026-12-02 |
+
+If nothing is found, dictation uses your saved Groq connection (Groq's `whisper-large-v3-turbo`, 25 MB a clip on the free tier, a recognition hint of at most 224 tokens; the app keeps its hint under 400 characters), and without one it uses your browser's own listening where the browser has it. In the second case the clip goes to Groq and is deleted from this computer once it is turned into text; in the third, depending on the browser, its maker's speech service may receive your voice. The Dictation settings and the listening panel say which of the three is in use in one line.
+
+How this app behaves is modelled on the Hex dictation app (a Mac and Windows dictation program: hold a key, speak, the text appears at the cursor). No Hex code, asset or program is installed, called or copied.
+
 ## Voice services
 
 | Service | Use | Free today | Data note | Source address | Checked |

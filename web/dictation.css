@@ -1,0 +1,85 @@
+/* Dictation: the listening panel, the microphone buttons and the settings section.
+   Colours, radii, spacing and type come from tokens.css only. */
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* ---------- The listening panel ---------- */
+.dictation-pill {
+  position: fixed; inset: auto var(--gutter) max(var(--space-5), env(safe-area-inset-bottom, 0px)) var(--gutter);
+  width: min(36rem, calc(100% - 2 * var(--gutter))); max-height: 70vh; margin: 0 auto; padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-3); background: var(--surface-raised); color: var(--ink);
+  box-shadow: var(--shadow); overflow: auto; z-index: 60;
+}
+.dictation-pill:popover-open, .dictation-pill:not([popover]):not([hidden]) { display: grid; gap: var(--space-2); }
+.dictation-pill[data-state="listening"] { border-color: var(--accent); }
+.dictation-pill[data-state="problem"] { border-color: var(--error); background: var(--error-bg); }
+.dictation-pill[data-state="result"] { border-color: var(--correct); }
+.dictation-row { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.dictation-words { margin: 0; font-size: var(--fs-base); font-weight: 600; overflow-wrap: anywhere; }
+.dictation-dot { flex: none; width: 0.75rem; height: 0.75rem; border-radius: var(--radius-pill); background: var(--muted); }
+.dictation-pill[data-state="listening"] .dictation-dot { background: var(--accent-fill); }
+.dictation-pill[data-state="problem"] .dictation-dot { background: var(--error); }
+.dictation-pill[data-state="result"] .dictation-dot { background: var(--correct); }
+.dictation-meter { display: flex; flex: none; align-items: center; gap: 3px; height: 1.5rem; }
+.dictation-meter i { display: block; width: 4px; height: 100%; border-radius: var(--radius-pill); background: var(--accent); opacity: 0.35; transform: scaleY(0.2); transform-origin: center; }
+.dictation-pill:not([data-state="listening"]) .dictation-meter { display: none; }
+.dictation-pill[data-state="listening"] .dictation-meter i { opacity: 0.9; transform: scaleY(calc(0.2 + var(--level, 0) * var(--k))); }
+.dictation-meter i:nth-child(1) { --k: 0.55; }
+.dictation-meter i:nth-child(2) { --k: 0.85; }
+.dictation-meter i:nth-child(3) { --k: 1; }
+.dictation-meter i:nth-child(4) { --k: 0.8; }
+.dictation-meter i:nth-child(5) { --k: 0.5; }
+.dictation-text { margin: 0; padding: var(--space-3); border-radius: var(--radius-2); background: var(--surface-deep); font-size: var(--fs-base); line-height: 1.5; overflow-wrap: anywhere; max-height: 35vh; overflow: auto; }
+.dictation-who { margin: 0; color: var(--muted); font-size: var(--fs-xs); line-height: 1.5; }
+.dictation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.dictation-actions[hidden], .dictation-text[hidden] { display: none; }
+.dictation-pill button { min-height: max(var(--target), 2.75rem); }
+
+html[data-motion="full"] .dictation-pill:popover-open, html[data-motion="full"] .dictation-pill:not([popover]):not([hidden]) { animation: dictation-arrive var(--dur) var(--ease-out) both; }
+html[data-motion="full"] .dictation-pill[data-state="listening"] .dictation-dot { animation: dictation-pulse 1.4s ease-in-out infinite; }
+html[data-motion="full"] .dictation-meter i { transition: transform 80ms linear; }
+html[data-motion="off"] .dictation-meter { display: none; }
+@keyframes dictation-arrive { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes dictation-pulse { 50% { opacity: 0.35; } }
+
+/* ---------- The microphone button beside a text box ---------- */
+.dictate-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-2); }
+.dictate-field > :first-child { min-width: 0; }
+.dictate-mic {
+  display: inline-grid; place-items: center; width: max(var(--target), 2.75rem); height: max(var(--target), 2.75rem); padding: 0;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface); color: var(--accent); cursor: pointer;
+}
+.dictate-mic svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dictate-mic:hover { border-color: var(--accent); background: var(--accent-wash); }
+.dictate-mic[aria-pressed="true"] { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.dictate-mic:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+@media (pointer: coarse) { .dictate-mic { width: 2.75rem; height: 2.75rem; } }
+@media (max-width: 24rem) { .dictate-field { grid-template-columns: minmax(0, 1fr); } .dictate-mic { justify-self: end; } }
+
+/* ---------- The Dictation section of the settings page ---------- */
+.dictation-settings { display: grid; gap: var(--space-4); }
+.dictation-settings h2, .dictation-settings h3, .dictation-settings p { margin: 0; }
+.dictation-settings h3 { margin-top: var(--space-3); font-size: var(--fs-base); font-weight: 600; }
+.dictation-who-box { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-2); background: var(--surface-deep); }
+.dictation-who-line { font-weight: 600; }
+.dictation-field-row { display: grid; gap: var(--space-2); max-width: 32rem; }
+.dictation-field-row .field-hint, .dictation-settings .field-hint { margin: 0; }
+.dictation-field-row input, .dictation-field-row select { margin-bottom: 0; }
+.dictation-label { font-weight: 600; }
+.dictation-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.dictation-switch-row { display: flex; align-items: center; gap: var(--space-3); }
+.dictation-switch-row label { margin: 0; }
+.dictation-pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: end; gap: var(--space-3); max-width: 48rem; }
+.dictation-pairs .dictation-field-row { max-width: none; }
+.dictation-list, .dictation-history { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; max-width: 48rem; }
+.dictation-chip, .dictation-entry { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-2); background: var(--surface); overflow-wrap: anywhere; }
+.dictation-entry p { margin: 0; font-size: var(--fs-sm); }
+.dictation-sure { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.dictation-sure[hidden], #dictation-clear[hidden] { display: none; }
+.dictation-settings button, .dictation-settings select, .dictation-settings input:not([type="checkbox"]) { min-height: max(var(--target), 2.75rem); }
+.dictation-switch-row label { display: flex; align-items: center; flex: 1; min-height: max(var(--target), 2.75rem); }
+.dictation-settings .button { justify-self: start; }
+@media (max-width: 36rem) { .dictation-chip, .dictation-entry { flex-wrap: wrap; } }
+
+/* On a phone the page's own tab bar sits at the bottom, so the panel rests above it. */
+@media (max-width: 48rem) { .dictation-pill { bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px)); } }

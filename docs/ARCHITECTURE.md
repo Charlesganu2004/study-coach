@@ -121,6 +121,16 @@ The voice room has two engines and a dictation helper. `GET /api/voice/options` 
 
 Audio is never saved. A finished session saves a transcript of words, with the turns and usage, to `conversations.json`.
 
+### Dictation
+
+Dictation is the voice room's recording step made available on every page. The behaviour is modelled on what the Hex dictation app does (hold a key, speak, the words appear at the cursor); no code or asset from that app is used.
+
+- **Who listens.** `src/app/dictation.rs` chooses in this order: a speech server found on the loopback address (`discovery::scan_speech`, GET probes only, run by `POST /api/dictation/look`, at page start and as part of `POST /api/models/refresh`), then the saved Groq connection, then nothing, in which case the page uses the browser's own recognition and sends the heard words to `POST /api/dictation/text`. A local server that stops answering is reported and the clip is not sent to Groq instead. `GET /api/dictation` returns the settings, the history, `listening` (engine, name, one plain line, what leaves the computer), the starter fillers and the limits.
+- **Routes.** `GET /api/dictation`, `POST /api/dictation/settings`, `POST /api/dictation/look`, `POST /api/dictation/transcribe` (a base64 clip, same body as the voice room's), `POST /api/dictation/text`, `DELETE /api/dictation/history`. All go through the same access guard as every other route. `POST /api/voice/transcribe` now listens the same way, so the room's push-to-talk also prefers a local server and gets the word fixes.
+- **Word fixes and hint.** `apply_fixes` replaces whole phrases without regard to case, then drops the never-write words with the commas that hung on them. `build_hint` makes the recognition hint from the learner's note titles and the replacement words, capped at 400 characters (Groq allows 224 tokens). Up to 40 pairs and 40 words are saved in the `dictation` block of `settings.json` (the file may now be up to 64 KiB); a saved block that no longer passes the checks falls back to the defaults.
+- **History.** `dictation.json` holds the last 20 transcripts as text only (id, time, text of at most 2,300 bytes, and which service heard it). It is size capped, validated on load (a broken file is refused with a sentence, never replaced), written atomically and checked for saved keys. Audio is never stored: the clip exists only as a temporary upload file that is deleted in the same request.
+- **Page.** `web/dictation-key.js` is the key gesture (hold for 330 ms alone, two quick taps lock, any other key or click cancels, Esc cancels) and is shared with the voice room, which loads it too. `web/dictation.js` records with `MediaRecorder`, shows the panel (a `popover` so it sits above the page finder), inserts at the cursor with `setRangeText` and fires an `input` event, and adds a microphone button beside the main boxes. `web/dictation-sound.js` makes the two cues and the level meter with Web Audio; `web/dictation-settings.js` builds the Dictation section of the settings page. Transcripts and server strings are always put on the page as text. The panel and meter follow the three motion levels.
+
 ### Tutor voice
 
 The voice page has one panel, "Tutor voice", that shows the picker for the engine in use.

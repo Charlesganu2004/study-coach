@@ -139,6 +139,27 @@ const STATIC_ASSETS: &[(&str, &str, &[u8])] = &[
     ("/tokens.css", CSS, include_bytes!("../web/tokens.css")),
     ("/meters.css", CSS, include_bytes!("../web/meters.css")),
     ("/models.css", CSS, include_bytes!("../web/models.css")),
+    (
+        "/dictation.css",
+        CSS,
+        include_bytes!("../web/dictation.css"),
+    ),
+    (
+        "/dictation-key.js",
+        JS,
+        include_bytes!("../web/dictation-key.js"),
+    ),
+    (
+        "/dictation-sound.js",
+        JS,
+        include_bytes!("../web/dictation-sound.js"),
+    ),
+    ("/dictation.js", JS, include_bytes!("../web/dictation.js")),
+    (
+        "/dictation-settings.js",
+        JS,
+        include_bytes!("../web/dictation-settings.js"),
+    ),
     ("/voice", HTML, include_bytes!("../web/voice.html")),
     ("/voice.css", CSS, include_bytes!("../web/voice.css")),
     ("/app.js", JS, include_bytes!("../web/app.js")),

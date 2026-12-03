@@ -317,12 +317,32 @@
       if (event.key === 'Escape' && room.engine) room.engine.interrupt();
     });
     window.addEventListener('message', event => {
-      if (event.origin === location.origin && event.data && event.data.type === 'voice-stop') stopSession();
+      if (event.origin !== location.origin || !event.data) return;
+      if (event.data.type === 'voice-stop') stopSession();
+      // The main window forwards the dictation key when it has the keyboard.
+      if (event.data.type === 'voice-hold') { if (event.data.phase === 'start') holdStart(); else holdEnd(); }
     });
+    wireDictationKey();
     window.addEventListener('pagehide', () => { if (room.engine) room.engine.stop(); });
     $('notes').addEventListener('change', () => {
       const count = $('notes-list').querySelectorAll('input:checked').length;
       $('notes-summary').textContent = count ? `${count} chosen` : 'none';
+    });
+  }
+
+  // The dictation key, set in the main window's Dictation settings, also holds the room's
+  // push-to-talk: hold it, or tap it twice to keep listening until one more tap.
+  async function wireDictationKey() {
+    let saved = { key: 'ControlRight', mode: 'hold-lock' };
+    try { saved = (await api('/api/dictation')).settings; } catch { /* The default key still works. */ }
+    window.DictationKey.attach(document, {
+      key: () => saved.key,
+      mode: () => saved.mode,
+      onHold: holdStart,
+      onRelease: holdEnd,
+      onLock: holdStart,
+      onFinish: holdEnd,
+      onCancel: holdEnd,
     });
   }
 
