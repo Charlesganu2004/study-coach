@@ -28,6 +28,16 @@ const GEMINI_LEAVES: &str = "While the room is open, your voice and the tutor's 
 const RELAY_LEAVES: &str = "Your browser turns your speech into text. Depending on the browser, that step may use its maker's speech service. The text, and any notes you tick, go to the model that answers.";
 const DICTATION_LEAVES: &str = "Each recording you make goes to Groq to be turned into text, then it is deleted from this computer.";
 
+/// The saved Gemini Live voice, or the default when settings.json names none or names one the
+/// table no longer holds. The file itself is left as it is until the learner saves a choice.
+pub(super) fn saved_live_voice(preferences: &Value) -> String {
+    preferences["live_voice"]
+        .as_str()
+        .filter(|voice| live::is_live_voice(voice))
+        .unwrap_or(live::DEFAULT_LIVE_VOICE)
+        .to_owned()
+}
+
 fn unusable(reason: &str) -> String {
     format!("{CONVERSATIONS_FILE} cannot be used. {reason} Move {CONVERSATIONS_FILE} out of the data folder to start fresh, then open Study Coach again.")
 }
@@ -345,7 +355,10 @@ impl App {
             {"id":"gemini-live","label":"Gemini Live","ready":gemini,
              "reason":(!gemini).then_some("Live voice needs a Google Gemini connection. Add one in Models: you paste a key, which is a private code from Google, and it stays on this computer."),
              "summary":"You talk and the tutor answers out loud right away, and you can interrupt.",
-             "leaves":GEMINI_LEAVES},
+             "leaves":GEMINI_LEAVES,
+             "voice":self.live_voice,
+             "default_voice":live::DEFAULT_LIVE_VOICE,
+             "voices":live::live_voices_json()},
             {"id":"relay","label":"Relay","ready":relay,
              "reason":(!relay).then_some("No model is ready yet. Add a free one in Models, then come back."),
              "summary":"Your browser listens, the tutor writes an answer, and your browser reads it aloud.",
@@ -365,6 +378,30 @@ impl App {
             },
             "session_seconds": live::SESSION_SECONDS,
         })
+    }
+
+    /// POST /api/voice/settings: saves the Gemini Live voice in the workspace settings. The name
+    /// must be one the voice table holds; nothing is written otherwise.
+    pub(super) fn save_voice_settings(&mut self, body: &Value) -> Result<Value, (u16, String)> {
+        let voice = body["live_voice"]
+            .as_str()
+            .filter(|voice| live::is_live_voice(voice))
+            .ok_or((
+                400,
+                "That voice is not one the tutor can speak with. Choose one from the list."
+                    .to_owned(),
+            ))?
+            .to_owned();
+        let previous = std::mem::replace(&mut self.live_voice, voice);
+        if let Err(error) = self.write_preferences(
+            &self.selected_profile,
+            self.guide_visible,
+            self.chat_profiles.as_deref(),
+        ) {
+            self.live_voice = previous;
+            return Err(error);
+        }
+        Ok(json!({"live_voice": self.live_voice}))
     }
 
     /// POST /api/voice/session: what the voice page needs to start. For Gemini Live that is a
@@ -393,6 +430,13 @@ impl App {
                     "Live voice needs a Google Gemini connection. Add one in Models first."
                         .to_owned(),
                 ))?;
+                if !live::is_live_voice(&self.live_voice) {
+                    return Err((
+                        400,
+                        "The saved tutor voice is not one the tutor can speak with. Choose another voice and start again."
+                            .to_owned(),
+                    ));
+                }
                 let (instruction, shared, trimmed) = match &notes {
                     Some(selected) => {
                         let sources = selected["sources"].as_array().cloned().unwrap_or_default();
@@ -411,11 +455,12 @@ impl App {
                     "engine": "gemini-live",
                     "mode": mode,
                     "model": live::LIVE_MODEL,
+                    "voice": self.live_voice,
                     "url": live::LIVE_SOCKET,
                     "token": token.value,
                     "expires_at": token.expires_at,
                     "session_seconds": live::SESSION_SECONDS,
-                    "setup": live::setup_message(push_to_talk, &instruction),
+                    "setup": live::setup_message(push_to_talk, &instruction, &self.live_voice),
                     "notes": {"shared": shared, "trimmed": trimmed},
                 })
             }

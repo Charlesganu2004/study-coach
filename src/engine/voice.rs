@@ -165,15 +165,73 @@ pub fn limit_notes(sources: &[Value]) -> (Value, usize, bool) {
     (json!({ "sources": kept }), count, trimmed)
 }
 
+/// The prebuilt voices of the live model, each with the one-word description Google gives.
+/// Source: https://aistudio.google.com/docs/speech-generation#voices (the 30 prebuilt voices),
+/// read on 2026-12-02. The Live page https://aistudio.google.com/docs/live-api/capabilities
+/// says the live model has "30 preset voices" without naming them, and says the voices of
+/// the speech-generation guide differ slightly, so a name the live service refuses shows up
+/// as a plain error when the session opens. The field that names the voice in the setup
+/// message is `generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`
+/// (https://aistudio.google.com/api-reference/generate-content, read on 2026-12-02).
+pub const LIVE_VOICES: [(&str, &str); 30] = [
+    ("Zephyr", "Bright"),
+    ("Puck", "Upbeat"),
+    ("Charon", "Informative"),
+    ("Kore", "Firm"),
+    ("Fenrir", "Excitable"),
+    ("Leda", "Youthful"),
+    ("Orus", "Firm"),
+    ("Aoede", "Breezy"),
+    ("Callirrhoe", "Easy-going"),
+    ("Autonoe", "Bright"),
+    ("Enceladus", "Breathy"),
+    ("Iapetus", "Clear"),
+    ("Umbriel", "Easy-going"),
+    ("Algieba", "Smooth"),
+    ("Despina", "Smooth"),
+    ("Erinome", "Clear"),
+    ("Algenib", "Gravelly"),
+    ("Rasalgethi", "Informative"),
+    ("Laomedeia", "Upbeat"),
+    ("Achernar", "Soft"),
+    ("Alnilam", "Firm"),
+    ("Schedar", "Even"),
+    ("Gacrux", "Mature"),
+    ("Pulcherrima", "Forward"),
+    ("Achird", "Friendly"),
+    ("Zubenelgenubi", "Casual"),
+    ("Vindemiatrix", "Gentle"),
+    ("Sadachbia", "Lively"),
+    ("Sadaltager", "Knowledgeable"),
+    ("Sulafat", "Warm"),
+];
+/// The voice preselected until the learner picks another: Google's own example voice.
+pub const DEFAULT_LIVE_VOICE: &str = "Kore";
+
+/// Whether `voice` is one of the names in `LIVE_VOICES`, spelled exactly.
+pub fn is_live_voice(voice: &str) -> bool {
+    LIVE_VOICES.iter().any(|(name, _)| *name == voice)
+}
+
+/// The voices as the page lists them: `{id, description}` in table order.
+pub fn live_voices_json() -> Value {
+    Value::Array(
+        LIVE_VOICES
+            .iter()
+            .map(|(id, description)| json!({"id": id, "description": description}))
+            .collect(),
+    )
+}
+
 /// The text of the tutor's instruction before any notes are added.
 pub fn tutor_instruction() -> &'static str {
     TUTOR_INSTRUCTION
 }
 
-/// The first message of a Live session: the live model, audio replies, a transcript of both
-/// sides and the tutor's instruction. For push-to-talk the model does not decide when the
+/// The first message of a Live session: the live model, audio replies in the chosen prebuilt
+/// voice (a name from `LIVE_VOICES`), a transcript of both sides and the tutor's instruction. For push-to-talk the model does not decide when the
 /// learner has finished: the page marks the start and the end of each turn.
-pub fn setup_message(push_to_talk: bool, instruction: &str) -> Value {
+pub fn setup_message(push_to_talk: bool, instruction: &str, voice: &str) -> Value {
     let detection = if push_to_talk {
         json!({"disabled": true})
     } else {
@@ -181,7 +239,10 @@ pub fn setup_message(push_to_talk: bool, instruction: &str) -> Value {
     };
     json!({"setup": {
         "model": format!("models/{LIVE_MODEL}"),
-        "generationConfig": {"responseModalities": ["AUDIO"]},
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+        },
         "systemInstruction": {"parts": [{"text": instruction}]},
         "realtimeInputConfig": {"automaticActivityDetection": detection},
         "inputAudioTranscription": {},
@@ -343,22 +404,42 @@ mod tests {
 
     #[test]
     fn the_setup_asks_for_audio_replies_and_both_transcripts() {
-        let hands_free = setup_message(false, "Be kind.");
+        let hands_free = setup_message(false, "Be kind.", "Puck");
         let setup = &hands_free["setup"];
         assert_eq!(setup["model"], format!("models/{LIVE_MODEL}"));
         assert_eq!(setup["generationConfig"]["responseModalities"][0], "AUDIO");
         assert_eq!(setup["systemInstruction"]["parts"][0]["text"], "Be kind.");
+        assert_eq!(
+            setup["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
+                ["voiceName"],
+            "Puck"
+        );
         assert!(setup["inputAudioTranscription"].is_object());
         assert!(setup["outputAudioTranscription"].is_object());
         assert_eq!(
             setup["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"],
             700
         );
-        let push = setup_message(true, "x");
+        let push = setup_message(true, "x", DEFAULT_LIVE_VOICE);
         assert_eq!(
             push["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
             true
         );
+    }
+
+    #[test]
+    fn the_voice_table_has_thirty_distinct_names_and_the_default_is_in_it() {
+        let mut names: Vec<&str> = LIVE_VOICES.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 30);
+        assert!(is_live_voice(DEFAULT_LIVE_VOICE));
+        assert!(is_live_voice("Sulafat"));
+        assert!(!is_live_voice("kore"));
+        assert!(!is_live_voice("Nobody"));
+        assert!(!is_live_voice(""));
+        assert_eq!(live_voices_json()[3]["id"], "Kore");
+        assert_eq!(live_voices_json()[3]["description"], "Firm");
     }
 
     #[test]

@@ -107,6 +107,8 @@ struct App {
     router: RouterState,
     usage: UsageLedger,
     conversations: voice::Conversations,
+    // The prebuilt voice Gemini Live speaks with; always a name from the voice table.
+    live_voice: String,
 }
 
 #[derive(Debug)]
@@ -633,6 +635,7 @@ impl App {
         } else {
             json!({})
         };
+        let live_voice = voice::saved_live_voice(&preferences);
         let selected_profile = preferences["profile"]
             .as_str()
             .unwrap_or(DEFAULT_PROFILE)
@@ -687,6 +690,7 @@ impl App {
             router,
             usage,
             conversations,
+            live_voice,
         })
     }
 
@@ -815,6 +819,7 @@ impl App {
                     "/api/voice/session",
                     "/api/voice/transcribe",
                     "/api/voice/transcript",
+                    "/api/voice/settings",
                 ]
                 .contains(&path) =>
             {
@@ -855,6 +860,7 @@ impl App {
                         self.voice_transcribe(&body, voice_engine::TRANSCRIBE_URL)
                     }
                     "/api/voice/transcript" => self.voice_transcript(&body),
+                    "/api/voice/settings" => self.save_voice_settings(&body),
                     "/api/export/docx" => {
                         if self.contains_secret(&body.to_string()) {
                             return Response::error(
@@ -937,7 +943,7 @@ impl App {
         guide_visible: bool,
         chat_profiles: Option<&[String]>,
     ) -> Result<(), (u16, String)> {
-        let mut value = json!({"profile": profile, "guide_visible": guide_visible});
+        let mut value = json!({"profile": profile, "guide_visible": guide_visible, "live_voice": self.live_voice});
         if let Some(group) = chat_profiles {
             value["chat_profiles"] = json!(group);
         }
@@ -2347,6 +2353,7 @@ mod tests {
             router: RouterState::new(),
             usage: UsageLedger::new(),
             conversations: voice::Conversations::default(),
+            live_voice: voice_engine::DEFAULT_LIVE_VOICE.into(),
         }
     }
 

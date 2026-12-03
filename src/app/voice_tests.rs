@@ -342,6 +342,7 @@ fn the_access_guard_covers_every_voice_route() {
         ("POST", "/api/voice/session"),
         ("POST", "/api/voice/transcribe"),
         ("POST", "/api/voice/transcript"),
+        ("POST", "/api/voice/settings"),
         ("GET", "/voice"),
     ] {
         let attempts: [(&str, BTreeMap<String, String>); 4] = [
@@ -1119,4 +1120,103 @@ fn another_kind_of_conversation_is_kept_intact_and_never_written_by_the_voice_ro
     let reloaded = reload(app);
     assert_eq!(reloaded.conversations.data()[0], tutor);
     finish(reloaded);
+}
+
+#[test]
+fn the_options_serve_the_live_voice_table_with_the_default_chosen() {
+    let mut app = test_app();
+    let (status, body) = call(&mut app, "GET", "/api/voice/options", None);
+    assert_eq!(status, 200);
+    let live = &body["engines"][0];
+    assert_eq!(live["voice"], "Kore");
+    assert_eq!(live["default_voice"], "Kore");
+    let voices = live["voices"].as_array().unwrap();
+    assert_eq!(voices.len(), 30);
+    assert_eq!(voices[0], json!({"id":"Zephyr","description":"Bright"}));
+    assert!(voices.iter().any(|voice| voice["id"] == "Kore"));
+    assert!(body["engines"][1].get("voices").is_none());
+    finish(app);
+}
+
+#[test]
+fn a_chosen_live_voice_is_saved_checked_survives_a_restart_and_reaches_the_setup() {
+    let service = Fake::start(200, r#"{"name":"auth_tokens/short-lived-abc"}"#);
+    let mut app = test_app();
+    connect(&mut app, "My Gemini", GEMINI_ADDRESS);
+    let (status, body) = call(
+        &mut app,
+        "POST",
+        "/api/voice/settings",
+        Some(json!({"live_voice":"Puck"})),
+    );
+    assert_eq!((status, &body["live_voice"]), (200, &json!("Puck")));
+    let started = app
+        .voice_session(&session("gemini-live", "hands-free"), &service.base)
+        .unwrap();
+    assert_eq!(started["voice"], "Puck");
+    assert_eq!(
+        started["setup"]["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]
+            ["prebuiltVoiceConfig"]["voiceName"],
+        "Puck"
+    );
+    assert!(!started.to_string().contains(TEST_KEY));
+
+    let mut app = reload(app);
+    let (_, options) = call(&mut app, "GET", "/api/voice/options", None);
+    assert_eq!(options["engines"][0]["voice"], "Puck");
+    let settings = fs::read_to_string(app.directory.join("settings.json")).unwrap();
+    assert!(settings.contains(r#""live_voice":"Puck""#));
+    assert!(settings.contains(r#""profile""#));
+    assert!(!settings.contains(TEST_KEY));
+    finish(app);
+}
+
+#[test]
+fn an_unknown_live_voice_is_refused_with_a_sentence_and_nothing_changes() {
+    let mut app = test_app();
+    for body in [
+        json!({"live_voice":"Nobody"}),
+        json!({"live_voice":"kore"}),
+        json!({"live_voice":""}),
+        json!({"live_voice":7}),
+        json!({}),
+    ] {
+        let (status, error) = call(&mut app, "POST", "/api/voice/settings", Some(body));
+        assert_eq!(status, 400);
+        assert_eq!(
+            error["error"],
+            "That voice is not one the tutor can speak with. Choose one from the list."
+        );
+    }
+    let (_, options) = call(&mut app, "GET", "/api/voice/options", None);
+    assert_eq!(options["engines"][0]["voice"], "Kore");
+    assert!(!app.directory.join("settings.json").exists());
+    finish(app);
+}
+
+#[test]
+fn a_saved_voice_the_table_no_longer_holds_falls_back_to_the_default_and_is_checked_at_start() {
+    let app = test_app();
+    atomic_write(
+        &app.directory,
+        "settings.json",
+        br#"{"profile":"groq-20b","live_voice":"Retired"}"#,
+    )
+    .unwrap();
+    let mut app = reload(app);
+    assert_eq!(app.live_voice, "Kore");
+    connect(&mut app, "My Gemini", GEMINI_ADDRESS);
+    app.live_voice = "Retired".into();
+    let (status, error) = call(
+        &mut app,
+        "POST",
+        "/api/voice/session",
+        Some(session("gemini-live", "hands-free")),
+    );
+    assert_eq!(status, 400);
+    assert!(error["error"]
+        .as_str()
+        .unwrap()
+        .contains("Choose another voice"));
+    finish(app);
 }
