@@ -580,8 +580,8 @@ pub fn models_url(chat_endpoint: &str) -> Option<String> {
 /// Speech: whisper, transcribe, speech, orpheus, parakeet. Embeddings and rerankers: embed,
 /// rerank. Moderation and safety classifiers: moderation, shield. Image and video
 /// generation: diffusion, imagen. Completion-only code models: starcoder, code-completion.
-/// Other tools that do not hold a conversation: calibration.
-const NOT_CHAT_PARTS: [&str; 13] = [
+/// Other tools that do not hold a conversation: calibration. Entity extraction: gliner.
+const NOT_CHAT_PARTS: [&str; 14] = [
     "whisper",
     "transcribe",
     "speech",
@@ -595,13 +595,14 @@ const NOT_CHAT_PARTS: [&str; 13] = [
     "imagen",
     "starcoder",
     "code-completion",
+    "gliner",
 ];
 /// Whole words in a model id (split at anything that is not a letter or digit) that mark
 /// one that cannot chat. Short words stay whole so that they never match inside a longer
 /// name: speech (tts, audio, voice), safety classifiers (guard, safeguard, safety),
 /// embeddings (bge), image and video generation (image, video, flux, sdxl), and other
-/// non-chat tools (calibration, ocr, detect, parse).
-const NOT_CHAT_WORDS: [&str; 15] = [
+/// non-chat tools (calibration, ocr, detect, parse, pii, ner).
+const NOT_CHAT_WORDS: [&str; 17] = [
     "tts",
     "audio",
     "voice",
@@ -617,6 +618,8 @@ const NOT_CHAT_WORDS: [&str; 15] = [
     "ocr",
     "detect",
     "parse",
+    "pii",
+    "ner",
 ];
 
 fn is_chat_id(id: &str) -> bool {
@@ -1762,6 +1765,7 @@ mod tests {
             "canopylabs/orpheus-v1-english",
             "nvidia/ising-calibration-1.5-31b",
             "bigcode/starcoder2-15b",
+            "fastino/gliner2-pii",
         ];
         let right = [
             "qwen/qwen3.8-27b",
