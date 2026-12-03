@@ -12,6 +12,8 @@ A Rust study coach answers questions from supplied course notes, quotes its evid
 
 **The voice room.** Talk to the tutor and hear it answer, with **Hold to talk** or **Hands-free**. The first engine is Google Gemini Live on its free tier. A relay engine uses your browser's speech and the model team as a fallback. A short recording can also be turned into text with Groq. Audio is never saved; only a transcript of words is, under **Past conversations**. The room tells you what leaves your computer before it starts.
 
+**Choose the tutor's voice.** The voice room has a **Tutor voice** panel. For Gemini Live you pick one of 30 voices from a list, and the choice is saved in your workspace. Live voice fixes its voice when a session starts, so if you change it while a session is open the panel offers **Restart with this voice**; otherwise the new voice is used from your next session. For the relay you pick one of your browser's own voices (the list is different on every device, so the choice is saved in this browser), set the speed and pitch, and press **Hear a sample**. If you have saved a Groq connection you can also pick one of six studio voices, which speak the tutor's answer one sentence at a time; if Groq refuses a sentence, the tutor says so once and your browser's voice takes over.
+
 **The interface, from phone to 5K.** The layout and text scale smoothly from a 360 pixel phone to screens beyond 4K, in light and dark themes (or follow your system), with motion you can reduce or switch off and a text size control. The first-run tour can be skipped and turned off for good.
 
 **Starting empty.** A new workspace has no notes in it. Add your own, or choose to add the sample notes and remove them again.

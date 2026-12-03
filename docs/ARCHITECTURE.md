@@ -121,6 +121,16 @@ The voice room has two engines and a dictation helper. `GET /api/voice/options` 
 
 Audio is never saved. A finished session saves a transcript of words, with the turns and usage, to `conversations.json`.
 
+### Tutor voice
+
+The voice page has one panel, "Tutor voice", that shows the picker for the engine in use.
+
+- **Gemini Live voice.** The service owns one table of the 30 prebuilt voices (`LIVE_VOICES` in `src/engine/voice.rs`, each with Google's one-word description) and serves it in `GET /api/voice/options`, under the Gemini Live engine as `voices`, `voice` (the chosen one) and `default_voice` (Kore). `POST /api/voice/settings` with `{"live_voice": "Puck"}` checks the name against the table, writes it to `settings.json` through `write_preferences` and answers `{"live_voice": ...}`. An unknown name is refused with a sentence and nothing is written. A saved name the table no longer holds falls back to the default when the workspace loads, and the name is checked again when a session starts. The setup message carries it in `generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`. The Live service fixes the voice when a session opens, so the page offers "Restart with this voice" when the saved voice differs from the one the open session started with.
+- **Relay voice.** The browser's `speechSynthesis` voices are listed by language (the learner's language first, natural or online voices first inside a group) and rebuilt on `voiceschanged`, because many browsers load them late. The voice, speed and pitch are saved in this browser's `localStorage` (`study-coach-relay-voice`), because the list differs on every device. A saved voice the device no longer has falls back to the automatic voice and the panel says so. "Hear a sample" speaks one sentence with the browser; it is not offered for a studio voice, which costs Groq allowance.
+- **Studio voices.** `POST /api/voice/speak` accepts `{"text", "voice"}` with at most 200 characters and one of six English voice names, asks Groq text to speech for a WAV file through the curl transport with the saved key, records the call in the usage ledger and returns `{"audio_base64", "mime", "voice"}`. The sound is held in memory only. The page plays it with the Web Audio API, asks for the next sentence while the current one plays, and after the first refusal gives one notice and reads the rest with the browser for the rest of the room.
+
+Every voice name, from the browser or from the service, is put on the page as text.
+
 ## Files in the data folder
 
 The data folder is `%APPDATA%\StudyCoach` on Windows, `$XDG_DATA_HOME/study-coach` or `~/.local/share/study-coach` on Linux, and `~/Library/Application Support/StudyCoach` on macOS. `--data-dir` overrides it. Windows directories get a restricted ACL; Unix directories use mode 0700 and files 0600. Every JSON file has a size cap and is checked on load. A malformed or oversized file is refused with a message that names it, never silently replaced.
@@ -131,7 +141,7 @@ The data folder is `%APPDATA%\StudyCoach` on Windows, `$XDG_DATA_HOME/study-coac
 | `history.json` | accepted answers | 50 entries |
 | `progress.json` | latest result per practice question | 100 records |
 | `materials.json` | generated study materials | 100 items, 8 MiB |
-| `settings.json` | chosen model, tour preference, retry count and similar | 4 KiB |
+| `settings.json` | chosen model, tour preference, Gemini Live voice, retry count and similar | 4 KiB |
 | `connections.json` | saved connections and their keys | 32 connections, 256 KiB |
 | `.env` | keys for the bundled Groq and NVIDIA models | 16 KiB |
 | `router.json` | the Conductor's book: rests, learned quality, preference, switches, pins, found models | 256 KiB, 128 entries |
