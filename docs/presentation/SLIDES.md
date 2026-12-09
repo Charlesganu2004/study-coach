@@ -1,13 +1,13 @@
 # Study Coach final presentation: slides
 
-Nine slides at most, because the instructor prefers the repo and the editor. Each slide has a title, at most five short lines or one figure, and one speaker cue. The cue is for you, not for the slide. The beats that use each slide are in RUN-SHEET.md. No slide holds the submitted commit hash: writing it into a tracked file would change the hash. The hash is on Moodle and in the terminal (RUN-SHEET.md, pre-flight 1).
+Ten slides, because the instructor prefers the repo and the editor. Each slide has a title, at most five short lines or one figure, and one speaker cue. The cue is for you, not for the slide. The beats that use each slide are in RUN-SHEET.md. No slide holds the submitted commit hash: writing it into a tracked file would change the hash. The hash is on Moodle and in the terminal (RUN-SHEET.md, pre-flight 1).
 
 ## Slide 1. Study Coach
 
 - Answers from your own notes, with a quotation you can check.
 - Charles Ganu, Wednesday 9 December 2026.
 - Branch `upgrade/0.3-team-voice`.
-- Demo recorded at commit `37fd00c`. The submitted commit adds only the video and these notes.
+- The demo runs live on the code at commit `37fd00c`. Later commits add only presentation files.
 
 Cue: say who you are and the one-line pitch, then move on at 0:15.
 
@@ -23,13 +23,21 @@ Cue: the whole recap is these five lines; do not add a sixth point.
 
 ## Slide 3. Final architecture
 
-![Study Coach final architecture: browser, local service, retrieval, prompt, Conductor, models, output guard, notes and history, evaluation harness](architecture-final.svg)
+![Study Coach 0.3 architecture: workspace, local service with study engine, Conductor, meters and voice desk, local files, models on this PC, free cloud tiers and the live voice service](../architecture.svg)
 
-This figure is `docs/presentation/architecture-final.svg`. The full 0.3 diagram, with every part, is `docs/architecture.svg`.
+This is the project's architecture diagram, `docs/architecture.svg`.
 
 Cue: walk the boxes in the order a request visits them; say the file name under each box once.
 
-## Slide 4. What changed since the alpha, and why
+## Slide 4. One request, and where evaluation plugs in
+
+![Request path: browser, local service, retrieval, prompt, Conductor, models, output guard, notes and history, evaluation harness](architecture-final.svg)
+
+Retrieval is optional and off by default. The evaluator uses the same prompt builder and decoder as the app.
+
+Cue: point at retrieval, the output guard and the evaluator; these are the three the rubric names.
+
+## Slide 5. What changed since the alpha, and why
 
 - Alpha (tag `alpha`, 8 November): one model chosen by you for each request.
 - Now: the Conductor picks the model. It is built to move on when one fails or runs out. Seen once after a failed check; never on a real limit.
@@ -39,7 +47,7 @@ Cue: walk the boxes in the order a request visits them; say the file name under 
 
 Cue: one reason carries the slide: free allowances run out, so one model is not enough.
 
-## Slide 5. Design decisions
+## Slide 6. Design decisions
 
 | Decision | Chosen | Dropped, and why |
 |---|---|---|
@@ -50,7 +58,7 @@ Cue: one reason carries the slide: free allowances run out, so one model is not 
 
 Cue: say the model row, then the technique row, then the two short rows; the numbers are in REPORT.md and results/.
 
-## Slide 6. The path of one request
+## Slide 7. The path of one request
 
 - `web/app.js:733` the click, then `web/app.js:751` the POST to `/api/answer`.
 - `src/app.rs:1344` checks the question and picks the notes; `src/app/models.rs:345` and `src/core.rs:181` build the prompt.
@@ -60,7 +68,7 @@ Cue: say the model row, then the technique row, then the two short rows; the num
 
 Cue: this slide is the map for beat F3; stay in the editor for the real lines.
 
-## Slide 7. Repo map
+## Slide 8. Repo map
 
 - `web/` plain JavaScript pages, no build step; `src/app.rs` and `src/app/` the local service.
 - `src/core.rs`, `src/eval.rs`, `src/main.rs`: prompt and request code, grader, and the evaluation command. `src/bin/` holds the other two programs.
@@ -70,7 +78,7 @@ Cue: this slide is the map for beat F3; stay in the editor for the real lines.
 
 Cue: open the Explorer panel while this slide is up, then go to the code.
 
-## Slide 8. Self-review
+## Slide 9. Self-review
 
 - Keep: `src/app.rs:2023` `checked_output`. One function decides what a user may see.
 - Why keep it: the answer, practice test, grading and materials routes all call it; a test covers stitched, invented, missing and duplicate quotes (`src/app.rs:2455`).
@@ -79,12 +87,12 @@ Cue: open the Explorer panel while this slide is up, then go to the code.
 
 Cue: say the keep and the refactor in one sentence each.
 
-## Slide 9. What I would change, and where to look
+## Slide 10. What I would change, and where to look
 
 - One request path for the app and the evaluator again (the alpha had it), so report numbers match what the app sends.
 - A grader that accepts valid paraphrases (E13, E14), and an unseen test set.
 - Handle requests at the same time; test a takeover on a real limit.
 - Questions: `README.md` (commands), `REPORT.md` section 4 (numbers), `docs/VERIFICATION-0.3.md` last section (what was not verified).
-- Submission: branch `upgrade/0.3-team-voice`, at the commit on Moodle. `main` still shows 0.2 and is not the submission.
+- Submission: the commit on Moodle. `main` and the tag `v0.3.0` hold the same code.
 
 Cue: top three lines in W1, bottom two in W2; leave the terminal with `git log --oneline -2` in view at the end.
