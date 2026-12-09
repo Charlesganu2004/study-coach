@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="scf" viewBox="0 0 1264 528" role="img" aria-labelledby="scf-title scf-desc">
+  <title id="scf-title">Study Coach final architecture</title>
+  <desc id="scf-desc">The path of one Home question and the evaluation harness. The browser interface sends the question to the local Rust service. The service reads the saved notes and history. By default it sends the question and all notes straight to the prompt module; with the retrieval option, the retrieval module first keeps up to four matching notes. The prompt module, core.rs, builds the system prompt and the notes and question as messages. The Conductor picks the best ready model and sends the request through curl: over HTTPS to a hosted model, or over plain HTTP on loopback to a model on this PC. Each reply goes to the output guard, which checks the schema and that every quotation is in the notes; a reply that fails is retried or sent to the next model. A checked answer goes back to the service, which saves it and returns it to the browser. The evaluation harness calls the same prompt module through core answer and reaches the same models through its own curl call in core.rs; it does not go through the Conductor. The voice room, dictation, the tutor and the meters are not on this path and are not drawn.</desc>
+  <style>
+    .scf { --page:#f6f8f5; --panel:#ffffff; --group:#eef2ed; --store:#e6ebe5; --ext:#f0f2ef; --ink:#17251f; --muted:#55665e; --rule:#b4c0b8; --accent:#1f7a5c; --accent-tint:#e0f0e8; --link:#2457a6; }
+    @media (prefers-color-scheme: dark) {
+      .scf { --page:#0f1714; --panel:#17221d; --group:#131c18; --store:#1c2823; --ext:#121a17; --ink:#e8f0ea; --muted:#9fb1a8; --rule:#3d4c45; --accent:#5ec9a2; --accent-tint:#163428; --link:#8fb4f0; }
+    }
+    .scf text { font-family: -apple-system, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .scf .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+    .scf-page { fill: var(--page); }
+    .scf-t { font-size: 16px; font-weight: 600; }
+    .scf-m { font-size: 13px; }
+    .scf-n { font-size: 13px; fill: var(--muted) !important; }
+    .scf-lab { font-size: 13px; }
+    .scf-lablink { font-size: 13px; fill: var(--link) !important; }
+    .scf-leg { font-size: 13px; fill: var(--muted) !important; }
+    .scf-box { fill: var(--panel); stroke: var(--rule); stroke-width: 1; }
+    .scf-input { fill: var(--panel); stroke: var(--ink); stroke-width: 1.25; }
+    .scf-focal { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 2; }
+    .scf-store { fill: var(--store); stroke: var(--rule); stroke-width: 1; }
+    .scf-ext { fill: var(--ext); stroke: var(--muted); stroke-width: 1; }
+    .scf-opt { fill: var(--panel); stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 4; }
+    .scf-eval { fill: var(--group); stroke: var(--ink); stroke-width: 1; }
+    .scf-rule { stroke: var(--rule); stroke-width: 1; }
+    .scf-line { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+    .scf-link { fill: none; stroke: var(--link); stroke-width: 1.5; }
+    .scf-head { fill: var(--ink); }
+    .scf-headlink { fill: var(--link); }
+  </style>
+  <defs>
+    <marker id="scf-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="scf-head" d="M0 0L10 5L0 10z"/></marker>
+    <marker id="scf-al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="scf-headlink" d="M0 0L10 5L0 10z"/></marker>
+  </defs>
+
+  <rect class="scf-page" width="1264" height="528"/>
+
+  <!-- connectors, drawn before the boxes -->
+  <path class="scf-line" d="M232 68H360" marker-start="url(#scf-a)" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M568 68H696" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M800 112V192" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M800 280V360" marker-end="url(#scf-a)"/>
+  <path class="scf-link" d="M904 404H1032" marker-start="url(#scf-al)" marker-end="url(#scf-al)"/>
+  <path class="scf-line" d="M696 404H464Q456 404 456 396V280" marker-start="url(#scf-a)" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M456 192V112" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M408 112V144Q408 152 400 152H128Q120 152 120 160V192" marker-start="url(#scf-a)" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M1032 236H904" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M1136 280V360" marker-end="url(#scf-a)"/>
+  <path class="scf-line" d="M536 112V132H752V192" marker-end="url(#scf-a)"/>
+
+  <!-- connector labels on opaque masks -->
+  <rect class="scf-page" x="248" y="58" width="96" height="20"/>
+  <text class="scf-lab" x="296" y="72.5" text-anchor="middle">ask / answer</text>
+  <rect class="scf-page" x="588" y="58" width="88" height="20"/>
+  <text class="scf-lab" x="632" y="72.5" text-anchor="middle">ask + notes</text>
+  <rect class="scf-page" x="804" y="142" width="176" height="20"/>
+  <text class="scf-lab" x="808" y="156.5" text-anchor="start">question + chosen notes</text>
+  <rect class="scf-page" x="804" y="310" width="72" height="20"/>
+  <text class="scf-lab" x="808" y="324.5" text-anchor="start">messages</text>
+  <rect class="scf-page" x="935" y="394" width="66" height="20"/>
+  <text class="scf-lablink" x="968" y="408.5" text-anchor="middle">via curl</text>
+  <rect class="scf-page" x="524" y="394" width="112" height="20"/>
+  <text class="scf-lab" x="580" y="408.5" text-anchor="middle">reply, verdict</text>
+  <rect class="scf-page" x="460" y="142" width="112" height="20"/>
+  <text class="scf-lab" x="464" y="156.5" text-anchor="start">checked answer</text>
+  <rect class="scf-page" x="208" y="142" width="112" height="20"/>
+  <text class="scf-lab" x="264" y="156.5" text-anchor="middle">notes, history</text>
+  <rect class="scf-page" x="922" y="226" width="92" height="20"/>
+  <text class="scf-lab" x="968" y="240.5" text-anchor="middle">core::answer</text>
+  <rect class="scf-page" x="574" y="122" width="156" height="20"/>
+  <text class="scf-lab" x="652" y="136.5" text-anchor="middle">question + all notes</text>
+  <rect class="scf-page" x="1140" y="302" width="100" height="38"/>
+  <text class="scf-lab" x="1144" y="316" text-anchor="start">same models</text>
+  <text class="scf-lab" x="1144" y="332" text-anchor="start">own curl call</text>
+
+  <!-- boxes -->
+  <rect class="scf-input" x="24" y="24" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="36" y="48">Browser interface</text>
+  <text class="scf-m mono" x="36" y="68">web/app.js</text>
+  <text class="scf-m mono" x="36" y="86">web/index.html</text>
+  <text class="scf-n" x="36" y="104">plain JavaScript page</text>
+  <rect class="scf-box" x="360" y="24" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="372" y="48">Local service</text>
+  <text class="scf-m mono" x="372" y="68">src/app.rs</text>
+  <text class="scf-m mono" x="372" y="86">authorized(), answer()</text>
+  <text class="scf-n" x="372" y="104">127.0.0.1, session token</text>
+  <rect class="scf-opt" x="696" y="24" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="708" y="48">Retrieval (opt-in)</text>
+  <text class="scf-m mono" x="708" y="68">src/retrieval.rs</text>
+  <text class="scf-m mono" x="708" y="86">select_sources()</text>
+  <text class="scf-n" x="708" y="104">opt-in; default skips it</text>
+  <rect class="scf-store" x="24" y="192" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="36" y="216">Notes and history</text>
+  <text class="scf-m mono" x="36" y="236">sources.json</text>
+  <text class="scf-m mono" x="36" y="254">history.json</text>
+  <text class="scf-n" x="36" y="272">in the data folder</text>
+  <rect class="scf-focal" x="360" y="192" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="372" y="216">Output guard</text>
+  <text class="scf-m mono" x="372" y="236">src/app.rs</text>
+  <text class="scf-m mono" x="372" y="254">checked_output()</text>
+  <text class="scf-n" x="372" y="272">quote must be in notes</text>
+  <rect class="scf-focal" x="696" y="192" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="708" y="216">Prompt and decoder</text>
+  <text class="scf-m mono" x="708" y="236">src/core.rs</text>
+  <text class="scf-m mono" x="708" y="254">build_payload()</text>
+  <text class="scf-m mono" x="708" y="272">decode_completion()</text>
+  <rect class="scf-eval" x="1032" y="192" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="1044" y="216">Evaluation harness</text>
+  <text class="scf-m mono" x="1044" y="236">src/main.rs, eval.rs</text>
+  <text class="scf-m mono" x="1044" y="254">data/, results/</text>
+  <text class="scf-n" x="1044" y="272">50 cases, strict pass</text>
+  <rect class="scf-box" x="696" y="360" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="708" y="384">Conductor</text>
+  <text class="scf-m mono" x="708" y="404">src/conductor.rs</text>
+  <text class="scf-m mono" x="708" y="422">src/engine/router.rs</text>
+  <text class="scf-n" x="708" y="440">picks, retries, replaces</text>
+  <rect class="scf-ext" x="1032" y="360" width="208" height="88" rx="8"/>
+  <text class="scf-t" x="1044" y="384">Models</text>
+  <text class="scf-m mono" x="1044" y="404">src/engine/transport.rs</text>
+  <text class="scf-m mono" x="1044" y="422">src/engine/providers.rs</text>
+  <text class="scf-n" x="1044" y="440">Groq, NVIDIA, this PC</text>
+
+  <!-- legend strip -->
+  <path class="scf-rule" d="M24 472H1240"/>
+  <rect class="scf-focal" x="24" y="492" width="20" height="12" rx="2"/>
+  <text class="scf-leg" x="52" y="502">technique and guardrail</text>
+  <rect class="scf-opt" x="240" y="492" width="20" height="12" rx="2"/>
+  <text class="scf-leg" x="268" y="502">optional, off by default</text>
+  <rect class="scf-store" x="464" y="492" width="20" height="12" rx="2"/>
+  <text class="scf-leg" x="492" y="502">saved files</text>
+  <path class="scf-link" d="M600 498H624" marker-end="url(#scf-al)"/>
+  <text class="scf-leg" x="632" y="502">curl to a model</text>
+  <path class="scf-line" d="M768 498H792" marker-end="url(#scf-a)"/>
+  <text class="scf-leg" x="800" y="502">data moves</text>
+  <text class="scf-leg" x="1240" y="502" text-anchor="end">Not shown: voice room, dictation, tutor, meters</text>
+</svg>

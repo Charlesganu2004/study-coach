@@ -185,3 +185,6 @@ Keys are read from `.env` or the saved connections file at call time. They do no
 - Meters for providers that publish no limits show counted usage only. Provider quotas and account billing are the provider's and cannot be seen by the app. The app cannot tell whether a key's account has billing turned on.
 - The historical evaluator's results are unchanged, and application checks are additional guards, not retroactive changes to evaluation scores.
 - What was run and what was not is recorded in [VERIFICATION-0.3.md](VERIFICATION-0.3.md).
+
+
+> Correction, 9 December 2026: since version 0.3 the app no longer calls `core::answer` directly. It builds the same prompt with `core::build_payload`, decodes the reply with `core::decode_completion`, and sends the request through the Conductor (`src/conductor.rs`). The evaluator still calls `core::answer`.

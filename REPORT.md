@@ -141,3 +141,6 @@ The repository contains source code, CSV exports, measured result evidence, pack
 Version 0.1.1 adds an X labelled **Close Study Coach** at the top right. The control remains visible while scrolling, stops the local service, releases its data folder lock, and preserves saved notes, history, settings, and keys for reopening. Closing waits for a current answer to finish. Unsaved notes or connection edits require confirmation; a browser that refuses tab closure shows a closed page with reopening instructions.
 
 The [lifecycle verification](docs/LIFECYCLE.md) records 59 passing Rust tests, 10 lifecycle browser checks, the existing 18 presentation checks, and the verified new Windows package. Its error and provider response fixtures are explicitly labelled. No new provider requests or evaluation measurements were made. The original `alpha` submission snapshot remains unchanged; this application fix is a separate update.
+
+
+> Correction, 9 December 2026: since version 0.3 the app no longer calls `core::answer` directly. It builds the same prompt with `core::build_payload`, decodes the reply with `core::decode_completion`, and sends the request through the Conductor (`src/conductor.rs`). The evaluator still calls `core::answer`.

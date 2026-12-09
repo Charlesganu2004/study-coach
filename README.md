@@ -239,3 +239,6 @@ The second command commits, creates the `alpha` tag without overwriting an exist
 Hosted models receive the notes and prompt needed for each request. A local OpenAI-compatible service can process requests on your own machine. Bundled notes and evaluation cases use original synthetic material.
 
 The automatic rubric detects required phrases and verifies exact source quotations. It cannot prove that a quotation supports the answer or catch every contradiction. Review real outputs before making claims about learning quality. This is a development set; reserve unseen examples for final evaluation. See [dataset documentation](data/DATASET.md).
+
+
+> Correction, 9 December 2026: since version 0.3 the app no longer calls `core::answer` directly. It builds the same prompt with `core::build_payload`, decodes the reply with `core::decode_completion`, and sends the request through the Conductor (`src/conductor.rs`). The evaluator still calls `core::answer`.
